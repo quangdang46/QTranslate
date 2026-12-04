@@ -149,10 +149,16 @@ def main():
         config.DEFAULT_PATH = old
         os.unlink(path)
     ck("official result", out == "Xin chào", out)
+    # .tmp DeepLPlugin: key rides the Authorization header, never the
+    # query string; api.deepl.com unless the key ends ':fx'.
     ck("official endpoint",
        seen and seen[0].full_url.startswith(
-           "https://api.deepl.com/v2/translate?key=DK"),
+           "https://api.deepl.com/v2/translate"),
        seen[0].full_url if seen else "")
+    ck("key in header",
+       seen and seen[0].get_header("Authorization")
+       == "DeepL-Auth-Key DK",
+       repr(seen[0].headers) if seen else "")
     body = json.loads(seen[0].data.decode())
     ck("body", body.get("text") == ["Hello"]
        and body.get("target_lang") == "VI"
