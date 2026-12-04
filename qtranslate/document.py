@@ -78,6 +78,72 @@ def _progress(cb, done, total, current=""):
             pass
 
 
+class _SegmentRunner:
+    """SegmentTranslation.translateIndexed port.
+
+    When the translator exposes ``translate_batch`` (LibreTranslate's
+    BatchTranslator), segments are packed greedily by ``batch_caps``
+    (``max_batch_size`` / ``max_batch_characters``, chars summed by
+    ``len``) and sent one request per pack; a count mismatch rejects the
+    whole pack like upstream's DocumentTranslationException. Anything
+    else keeps the sequential per-segment path with the 30s timeout.
+    """
+
+    def __init__(self, translator, sl, tl):
+        self.fn = translator
+        self.sl, self.tl = sl, tl
+        self.batch = getattr(translator, "translate_batch", None)
+        caps = getattr(translator, "batch_caps", None) or {}
+        self.max_size = int(caps.get("max_batch_size", 50) or 50)
+        self.max_chars = int(caps.get("max_batch_characters", 50000)
+                             or 50000)
+
+    def _one(self, text):
+        return _translate_segment(text, self.fn, self.sl, self.tl)
+
+    def _pack(self, pack):
+        res = self.batch(list(pack), self.sl, self.tl)
+        if not isinstance(res, (list, tuple)) or len(res) != len(pack):
+            raise DocumentTranslationError(
+                "Batch translation returned an invalid result count.")
+        return list(res)
+
+    def _run_batch(self, texts):
+        out, pack, chars = [], [], 0
+        for t in texts:
+            n = len(t or "")
+            if pack and (len(pack) >= self.max_size
+                         or chars + n > self.max_chars):
+                out.extend(self._pack(pack))
+                pack, chars = [], 0
+            pack.append(t)
+            chars += n
+        if pack:
+            out.extend(self._pack(pack))
+        return out
+
+    def run_indexed(self, keys, get_text, set_text, on_progress,
+                    is_cancelled=None):
+        """Translate ``keys`` through get/set accessors with progress."""
+        total = len(keys)
+        _progress(on_progress, 0, total, "")
+        if self.batch is None:
+            for n, k in enumerate(keys):
+                if is_cancelled and is_cancelled():
+                    raise DocumentCancelled()
+                src = get_text(k)
+                set_text(k, self._one(src))
+                _progress(on_progress, n + 1, total, src[:80])
+            return
+        srcs = [get_text(k) for k in keys]
+        results = self._run_batch(srcs)
+        for n, (k, res, src) in enumerate(zip(keys, results, srcs)):
+            if is_cancelled and is_cancelled():
+                raise DocumentCancelled()
+            set_text(k, res)
+            _progress(on_progress, n + 1, total, src[:80])
+
+
 # -- LineContent ---------------------------------------------------------
 
 def _parse_lines(original: str):
@@ -103,13 +169,12 @@ def _translate_text(path, out, translator, sl, tl, on_progress,
     lines, ending, trailing = _parse_lines(original)
     idxs = [i for i, l in enumerate(lines) if l.strip()]
     total = len(idxs)
-    _progress(on_progress, 0, total, "")
-    for n, i in enumerate(idxs):
-        if is_cancelled and is_cancelled():
-            raise DocumentCancelled()
-        src = lines[i]
-        lines[i] = _translate_segment(src, translator, sl, tl)
-        _progress(on_progress, n + 1, total, src[:80])
+    runner = _SegmentRunner(translator, sl, tl)
+    runner.run_indexed(
+        idxs,
+        lambda i: lines[i],
+        lambda i, v: lines.__setitem__(i, v),
+        on_progress, is_cancelled)
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write(_render_lines(lines, ending, trailing))
 
@@ -161,15 +226,9 @@ def _translate_subtitle(path, out, ts_re, translator, sl, tl,
         stripped, tokens = cache[i]
         lines[i] = _restore(v, tokens)
 
-    segments = targets
-    total = len(segments)
-    _progress(on_progress, 0, total, "")
-    for n, i in enumerate(segments):
-        if is_cancelled and is_cancelled():
-            raise DocumentCancelled()
-        src = get(i)
-        set_(i, _translate_segment(src, translator, sl, tl))
-        _progress(on_progress, n + 1, total, src[:80])
+    runner = _SegmentRunner(translator, sl, tl)
+    runner.run_indexed(
+        targets, get, set_, on_progress, is_cancelled)
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write(_render_lines(lines, ending, trailing))
 
@@ -237,16 +296,13 @@ def _translate_docx(path, out, translator, sl, tl, on_progress,
     from docx import Document
     doc = Document(path)
     paras = [p for p in _docx_paragraphs(doc) if _p_text(p).strip()]
-    segments = paras
-    total = len(segments)
-    _progress(on_progress, 0, total, "")
-    for n, p in enumerate(segments):
-        if is_cancelled and is_cancelled():
-            raise DocumentCancelled()
-        src = _p_text(p)
-        _replace_paragraph_text(
-            p, _translate_segment(src, translator, sl, tl))
-        _progress(on_progress, n + 1, total, src[:80])
+    total = len(paras)
+    runner = _SegmentRunner(translator, sl, tl)
+    runner.run_indexed(
+        paras,
+        _p_text,
+        lambda p, v: _replace_paragraph_text(p, v),
+        on_progress, is_cancelled)
     doc.save(out)
 
 
@@ -298,13 +354,12 @@ def _translate_pdf_text_only(path, out, translator, sl, tl,
     _require_pdf_text(pages, _pdf_has_images(reader))
     idxs = [i for i, p in enumerate(pages) if p.strip()]
     total = len(idxs)
-    _progress(on_progress, 0, total, "")
-    for n, i in enumerate(idxs):
-        if is_cancelled and is_cancelled():
-            raise DocumentCancelled()
-        src = pages[i]
-        pages[i] = _translate_segment(src, translator, sl, tl)
-        _progress(on_progress, n + 1, total, src[:80])
+    runner = _SegmentRunner(translator, sl, tl)
+    runner.run_indexed(
+        idxs,
+        lambda i: pages[i],
+        lambda i, v: pages.__setitem__(i, v),
+        on_progress, is_cancelled)
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write("\n\x0c\n".join(pages))
 

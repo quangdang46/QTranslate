@@ -113,6 +113,14 @@ def _t_libretranslate(t, sl, tl):
     return _libretranslate.translate(t, sl, tl)
 
 
+# BatchTranslator contract (document.py reads these attributes): the
+# instance accepts q-as-array batches of <=50 segments / <=50k chars.
+_t_libretranslate.translate_batch = _libretranslate.translate_batch
+_t_libretranslate.batch_caps = {"max_batch_size": _libretranslate.MAX_BATCH,
+                                "max_batch_characters":
+                                _libretranslate.MAX_BATCH_CHARS}
+
+
 def _t_reverso(t, sl, tl):
     # .tmp's reverso-services plugin port (cps.reverso.net free API).
     return _reverso.translate(t, sl, tl)

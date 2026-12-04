@@ -139,6 +139,13 @@ _WEB_UAS = [
 ]
 _web_lock = None
 _last_web_at = [0.0]
+# DeepLMode latch (.tmp DeepLTranslatorService.rejectedApiKey): once the
+# official endpoint rejects a key with 401/403 the key is remembered for
+# the process lifetime and official is skipped on later calls -- upstream
+# also posts a one-time WARNING notification; the port does the same via
+# qtranslate.notify when a bus is reachable.
+_rejected_key = [None]
+_key_rejected_notified = [False]
 
 
 def _web_lock_obj():
@@ -218,6 +225,7 @@ def _web_post(body: dict):
                      "Authorization": "None",
                      "User-Agent": _r.choice(_WEB_UAS)})
         status = 0
+        retry_after = 0.0
         try:
             with common.http_open(req) as r:
                 raw = r.read().decode("utf-8", "replace")
@@ -229,6 +237,11 @@ def _web_post(body: dict):
             except Exception:
                 pass
             status = e.code
+            try:
+                retry_after = float(
+                    (e.headers or {}).get("Retry-After") or 0)
+            except (TypeError, ValueError):
+                retry_after = 0.0
             if not _is_web_rate_limited(raw, status):
                 raise
         if not _is_web_rate_limited(raw, status):
@@ -237,7 +250,8 @@ def _web_post(body: dict):
             raise RuntimeError(
                 "DeepL free endpoint is rate-limited. Add an API key "
                 "for official access or try again later.")
-        _t.sleep(WEB_BACKOFF)
+        # postWeb: max(rateLimitBackoffMillis=10s, Retry-After seconds).
+        _t.sleep(max(WEB_BACKOFF, retry_after))
     raise RuntimeError("unreachable")
 
 
@@ -321,9 +335,26 @@ def translate(text: str, sl=1, tl=17) -> str:
     tl_code = code_from_language(tl, SUPPORTED_LANGS) \
         if isinstance(tl, int) else tl
     api_key = _deepl_api_key()
-    if api_key:
+    # DeepLMode latch: a key the official endpoint already rejected is not
+    # retried -- upstream switches to FREE_WEB_AFTER_REJECTION and warns
+    # once instead of paying a doomed request per translate.
+    if api_key and api_key != _rejected_key[0]:
         try:
             return official_translate(text, sl_code, tl_code, api_key)
+        except urllib.error.HTTPError as e:
+            if getattr(e, "code", None) in (401, 403):
+                _rejected_key[0] = api_key
+                if not _key_rejected_notified[0]:
+                    _key_rejected_notified[0] = True
+                    try:
+                        from qtranslate import notify as _N
+                        _N.notify("warning", "DeepL",
+                                  "DeepL API key rejected; using the "
+                                  "free endpoint instead.",
+                                  code="deepl-key-rejected",
+                                  source="deepl")
+                    except Exception:
+                        pass
         except Exception:
             pass
     # translateWeb -- the free oneshot endpoint (the legacy jsonrpc

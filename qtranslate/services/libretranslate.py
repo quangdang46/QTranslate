@@ -21,7 +21,8 @@ from qtranslate import common
 from qtranslate.common import code_from_language
 
 DEFAULT_INSTANCE_URL = "http://localhost:5000"
-MAX_BATCH = 50                # Kotlin maxBatchSize (single calls only here)
+MAX_BATCH = 50                # Kotlin maxBatchSize
+MAX_BATCH_CHARS = 50_000      # Kotlin maxBatchCharacters
 
 # App code -> LibreTranslate code where they differ.
 _CODE_MAP = {
@@ -77,4 +78,41 @@ def translate(text, sl="auto", tl="en") -> str:
         return out
     detail = obj.get("error") or obj.get("message") or \
         "LibreTranslate did not return a translation."
+    raise RuntimeError("LibreTranslate: %s" % detail)
+
+
+def translate_batch(texts, sl="auto", tl="en"):
+    """Port of LibreTranslateService.translateBatch (BatchTranslator).
+
+    ``q`` goes out as an ARRAY (upstream posts the same JSON with a list
+    for batch); the response's ``translatedText`` must come back as a
+    list of the same length or the whole batch is rejected, exactly like
+    upstream's count validation. Returns a list aligned with ``texts``.
+    """
+    url, key = _settings()
+    body = {"q": [t or "" for t in texts],
+            "source": _lt_code(sl),
+            "target": _lt_code(tl)}
+    if key:
+        body["api_key"] = key
+    req = urllib.request.Request(
+        url + "/translate",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Accept": "application/json"},
+        method="POST")
+    with common.http_open(req) as r:
+        raw = r.read().decode("utf-8", errors="replace")
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        obj = {}
+    out = obj.get("translatedText")
+    if isinstance(out, list) and len(out) == len(texts) \
+            and all(isinstance(x, str) for x in out):
+        return list(out)
+    if isinstance(out, str) and len(texts) == 1:
+        return [out]
+    detail = obj.get("error") or obj.get("message") or \
+        "LibreTranslate returned an invalid batch response."
     raise RuntimeError("LibreTranslate: %s" % detail)
