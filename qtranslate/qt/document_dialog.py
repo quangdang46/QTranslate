@@ -208,11 +208,24 @@ class DocumentTranslationDialog(QDialog):
     def _engine_translator(self, service):
         """fn(text, sl, tl) -> str through engine.translate so the
         provider fallback chain applies per segment."""
-        from qtranslate import engine
+        from qtranslate import engine, registry as _RG
 
         def call(text, sl, tl):
             res = engine.translate(service, text, tl, sl)
             return getattr(res, "text", "") or ""
+        # .tmp SegmentTranslation.translateIndexed: when the resolved
+        # translator is also a BatchTranslator its segments pack into
+        # batch requests. The engine wrapper hides the registry
+        # callable's batch contract, so carry translate_batch/
+        # batch_caps across when the provider has one (LibreTranslate).
+        # The batch leg goes straight to the provider -- upstream
+        # resolves ONE translator for documents and has no fallback
+        # chain inside them either.
+        fn = _RG.TRANSLATORS.get(service)
+        batch = getattr(fn, "translate_batch", None)
+        if batch is not None:
+            call.translate_batch = batch
+            call.batch_caps = getattr(fn, "batch_caps", None)
         return call
 
     def _progress(self, done, total, current):

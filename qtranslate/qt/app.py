@@ -620,15 +620,23 @@ class QtApp:
             # AutoCopyGuard copies translatedText -- the visible
             # translation, without the back-translation block.
             self._maybe_auto_copy(_disp_out, "main")
-        self.refresh_extra_output()
-        self._refresh_inline_definition(text, _disp_out)
         # .tmp ParallelComparisonUseCase fires alongside the primary
-        # answer whenever comparison translators are configured; the
-        # rows land in the extra pane's Compare mode whenever it's on.
+        # answer whenever comparison translators are configured;
+        # mainTranslationComparisonPolicy gates it on the COMPARISON
+        # layout preset -- the port's equivalent surface is the extra
+        # pane's Compare mode, so the fan-out only runs while that
+        # mode is active (refresh_extra_output fetches lazily when the
+        # user switches into it). Runs BEFORE refresh_extra_output so
+        # the compare branch renders the fresh loading rows instead of
+        # kicking a second fan-out for the same text.
         try:
-            self._run_comparison(text)
+            win = getattr(self, "win", None)
+            if win is not None and win.extra_mode() == "compare":
+                self._run_comparison(text)
         except Exception:
             pass
+        self.refresh_extra_output()
+        self._refresh_inline_definition(text, _disp_out)
 
     # ------------------------------------------- inline dictionary gloss
     # .tmp FetchInlineDefinitionUseCase + DictionaryAutoSource
@@ -896,6 +904,14 @@ class QtApp:
             threading.Thread(target=work, daemon=True,
                              name="qtranslate-compare-" + svc).start()
 
+    @staticmethod
+    def _safe_summary(msg):
+        """.tmp ParallelComparisonUseCase.safeSummary: provider error
+        text is untrusted -- collapse whitespace, trim, cap at 160
+        chars, and never render blank."""
+        s = " ".join(str(msg or "").split())[:160]
+        return s or "Translation failed."
+
     def _compare_fetch(self, svc, text):
         """One comparison row's (text, error) -- shared by the main
         window's Compare mode and the quick popup's cards."""
@@ -910,7 +926,7 @@ class QtApp:
                 err = res.text or "Translation failed"
         except Exception as exc:            # noqa: BLE001
             err = str(exc) or "Translation failed"
-        return out, err
+        return out, self._safe_summary(err) if err else ""
 
     def _popup_compare(self, text):
         """.tmp quickTranslationComparisonPolicy: the QUICK popup
@@ -1079,7 +1095,16 @@ class QtApp:
         if mode == "back":
             return
         if mode == "compare":
-            self._compare_render()
+            # .tmp keeps comparisonResults in state; the port fetches
+            # lazily -- switching into Compare mode before any
+            # comparison ever ran kicks the fan-out for the last
+            # translation. Rows already fetched (even for an older
+            # text) stay, like upstream's persisted comparisonResults.
+            last = getattr(self, "_last_src_text", "") or ""
+            if not getattr(self, "_compare_rows", None) and last.strip():
+                self._run_comparison(last)
+            else:
+                self._compare_render()
             return
         g = self._extra_cfg()
         use_input = g.get("ExtraOutputSource") == "Input"
@@ -2577,16 +2602,19 @@ class QtApp:
             pass
 
     def _spell_lang(self):
-        """Resolved source language for the check: detected beats the
-        AUTO slot, exactly like resolvedSourceLanguage upstream --
-        which then falls back to the USER's locale (and its base
-        language) when nothing is known."""
-        det = getattr(self, "_detected_src", "") or ""
-        if det and det != "auto":
-            return det
+        """Resolved source language for the check.
+
+        .tmp PerformSpellCheckUseCase.resolveSpellCheckLanguage: a
+        concrete sourceLanguage wins outright; only AUTO consults the
+        detected language, then the user's locale (full tag, then its
+        base -- the port's backends do their own base matching, so the
+        full tag is passed through)."""
         src = getattr(self, "source", "auto") or "auto"
         if src != "auto":
             return src
+        det = getattr(self, "_detected_src", "") or ""
+        if det and det != "auto":
+            return det
         try:
             import locale as _loc
             tag = (_loc.getlocale()[0] or "").replace("_", "-")
@@ -2619,6 +2647,12 @@ class QtApp:
 
         def work():
             try:
+                if not lang:
+                    # .tmp resolveSpellCheckLanguage -> null (AUTO +
+                    # no detection + und/unusable locale): the check
+                    # is skipped entirely, never guessed as "en".
+                    sig.done.emit([])
+                    return
                 # .tmp runs the system-services spell backends as the
                 # SpellChecker role; port prefers the on-device macOS
                 # NSSpellChecker (private, no key) and falls back to
@@ -2771,6 +2805,12 @@ class QtApp:
         """
         from qtranslate import engine
         service = self.service
+        if apply_rules:
+            # Each rules-applying request owns the pending-target slot
+            # fresh -- a value left by a direct _translate call that
+            # never reached _show_main_result must not leak into this
+            # result.
+            self._pending_rule_target = None
         try:
             # A disabled provider must not serve even as the PRIMARY --
             # ordered_services() already applies DisabledServices, so a
@@ -2785,6 +2825,14 @@ class QtApp:
             rt = self._rule_target(self.source)
             if rt:
                 target = rt
+                if rt != self.target:
+                    # .tmp publishes targetLanguage = preResolvedTarget
+                    # BEFORE the request (TranslateTextUseCase), so the
+                    # session target -- and the comparison fan-out that
+                    # reads self.target -- moves with the rule. The UI
+                    # half lands in _show_main_result via
+                    # _pending_rule_target, same as the AUTO path.
+                    self._pending_rule_target = rt
         res = engine.translate(service, text[:5000], target,
                                self.source, back_translate=back_translate)
         if apply_rules and self.source == "auto":
@@ -2797,10 +2845,14 @@ class QtApp:
                 # Upstream handleReTranslation + targetLanguage state
                 # update: re-translate to the rule's target and move
                 # the target combo with it (UI side applied in
-                # _show_main_result via _pending_rule_target).
+                # _show_main_result via _pending_rule_target). The
+                # retry request keeps sourceLanguage = AUTO exactly
+                # like upstream -- the provider re-detects rather than
+                # being handed the first pass's detected code as an
+                # explicit source.
                 self._pending_rule_target = rt
                 res = engine.translate(service, text[:5000], rt,
-                                       det or self.source,
+                                       self.source,
                                        back_translate=back_translate)
         # The concrete source auto-detect resolved to -- the swap use
         # case (.tmp) needs it to give the target slot a real language.
@@ -3308,8 +3360,13 @@ class QtApp:
         """Speak the text that is on the clipboard (SOURCE language)."""
         text = self._clipboard_text()
         if text:
-            lang = (getattr(self, "_detected_src", "")
-                    or (self.source if self.source != "auto" else ""))
+            # .tmp HandleTextToSpeechUseCase TextSource.Input:
+            # AUTO -> detectedSourceLanguage, anything else -> the
+            # selected sourceLanguage. A stale detection must not
+            # override an explicit source pick.
+            src = getattr(self, "source", "auto") or "auto"
+            lang = (src if src != "auto"
+                    else (getattr(self, "_detected_src", "") or ""))
             self._speak(text, lang)
 
     def _speak_extra(self):

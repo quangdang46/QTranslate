@@ -72,8 +72,14 @@ try:
         print("== explicit source pre-resolves ==")
         app.source, app.target = "en", "vi"
         calls.clear()
+        app._pending_rule_target = None
         app._translate("hello", apply_rules=True)
         ck("rule target used", calls == [("ja", "en")], str(calls))
+        # .tmp publishes targetLanguage = preResolvedTarget before the
+        # request -- the session target moves with the rule even for
+        # an explicit source (the UI half lands in _show_main_result).
+        ck("explicit rule moves pending target",
+           app._pending_rule_target == "ja")
         calls.clear()
         app._translate("bonjour", apply_rules=True)  # source still en
         ck("rule applies to source not text", calls == [("ja", "en")])
@@ -83,8 +89,11 @@ try:
         calls.clear()
         app._pending_rule_target = None
         res = app._translate("hello", apply_rules=True)
-        ck("auto: first vi then rule ja",
-           calls == [("vi", "auto"), ("ja", "en")], str(calls))
+        # Upstream handleReTranslation keeps sourceLanguage = AUTO on
+        # the retry -- the provider re-detects, it is not handed the
+        # first pass's detected code as an explicit source.
+        ck("auto: first vi then rule ja (src stays auto)",
+           calls == [("vi", "auto"), ("ja", "auto")], str(calls))
         ck("pending target set", app._pending_rule_target == "ja")
 
         print("== rules off for quick paths ==")
@@ -130,8 +139,8 @@ try:
         engine.translate = orig
     ck("rule target moved session target", app.target == "ja",
        app.target)
-    ck("rule re-translated to ja",
-       ("ja", "en") in fake_calls, str(fake_calls))
+    ck("rule re-translated to ja (src stays auto)",
+       ("ja", "auto") in fake_calls, str(fake_calls))
 finally:
     _C.DEFAULT_PATH = _saved
     try:

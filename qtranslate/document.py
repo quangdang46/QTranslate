@@ -57,17 +57,33 @@ def default_output(input_path, fmt, pdf_mode="text_only") -> str:
     return base + ".translated." + ext
 
 
+def _bounded_call(fn, timeout=SEGMENT_TIMEOUT):
+    """Run ``fn()`` on a worker with a hard wall-clock bound.
+
+    Upstream wraps every segment/batch call in
+    ``withTimeoutOrNull(TRANSLATION_TIMEOUT_MS)``. A ThreadPoolExecutor
+    context manager would JOIN the worker on exit, so a hung provider
+    would hold the "timed out" call open anyway; ``shutdown(wait=False,
+    cancel_futures=True)`` releases the caller while the straggler
+    thread finishes in the background -- the same observable contract
+    as upstream's cancelled coroutine.
+    """
+    import concurrent.futures
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        fut = ex.submit(fn)
+        return fut.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        raise DocumentTranslationError(
+            "Translation timed out while processing the document.")
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
 def _translate_segment(text, translator, sl, tl):
     """translateSegment: one segment through the translator callable
     with the 30s TRANSLATION_TIMEOUT_MS."""
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        fut = ex.submit(translator, text, sl, tl)
-        try:
-            return fut.result(timeout=SEGMENT_TIMEOUT)
-        except concurrent.futures.TimeoutError:
-            raise DocumentTranslationError(
-                "Translation timed out while processing the document.")
+    return _bounded_call(lambda: translator(text, sl, tl))
 
 
 def _progress(cb, done, total, current=""):
@@ -102,10 +118,17 @@ class _SegmentRunner:
         return _translate_segment(text, self.fn, self.sl, self.tl)
 
     def _pack(self, pack):
-        res = self.batch(list(pack), self.sl, self.tl)
-        if not isinstance(res, (list, tuple)) or len(res) != len(pack):
+        """translateBatch: one packed request under the same 30s
+        TRANSLATION_TIMEOUT_MS upstream applies per batch, then the
+        response-count check (a short/long answer rejects the pack)."""
+        texts = list(pack)
+        res = _bounded_call(lambda: self.batch(texts, self.sl, self.tl))
+        if not isinstance(res, (list, tuple)) or len(res) != len(texts):
             raise DocumentTranslationError(
-                "Batch translation returned an invalid result count.")
+                "%s returned %s translations for %s segments."
+                % (getattr(self.fn, "__name__", "translator"),
+                   len(res) if isinstance(res, (list, tuple)) else "?",
+                   len(texts)))
         return list(res)
 
     def _run_batch(self, texts):

@@ -117,6 +117,50 @@ def main():
     except D.DocumentTranslationError as e:
         ck("empty pdf raises", "No selectable text" in str(e), str(e))
 
+    print("== segment batching (translateIndexed) ==")
+    # _SegmentRunner: greedy pack by batch_caps, per-batch 30s timeout,
+    # whole-pack rejection on a count mismatch -- upstream
+    # SegmentTranslation.translateIndexed.
+    class _BatchTr:
+        translate_batch = staticmethod(
+            lambda texts, sl, tl: ["B:%s" % t for t in texts])
+        batch_caps = {"max_batch_size": 3,
+                      "max_batch_characters": 1000}
+    runner = D._SegmentRunner(_BatchTr, "en", "vi")
+    seen = []
+    runner.run_indexed(
+        ["a", "b", "c", "d", "e"],
+        lambda k: k, lambda k, v: seen.append((k, v)),
+        lambda *a: None)
+    ck("batch path packs greedily (3+2)",
+       seen == [("a", "B:a"), ("b", "B:b"), ("c", "B:c"),
+                ("d", "B:d"), ("e", "B:e")], str(seen))
+
+    class _BadCount:
+        translate_batch = staticmethod(lambda texts, sl, tl: ["x"])
+        batch_caps = {"max_batch_size": 50,
+                      "max_batch_characters": 50000}
+    try:
+        D._SegmentRunner(_BadCount, "en", "vi").run_indexed(
+            ["a", "b"], lambda k: k, lambda k, v: None,
+            lambda *a: None)
+        ck("count mismatch rejects pack", False)
+    except D.DocumentTranslationError as e:
+        ck("count mismatch rejects pack",
+           "1 translations for 2 segments" in str(e), str(e))
+
+    # _bounded_call honours its timeout bound (the batch path uses the
+    # same 30s TRANSLATION_TIMEOUT_MS as the sequential one upstream).
+    import time as _time
+    t0 = _time.monotonic()
+    try:
+        D._bounded_call(lambda: _time.sleep(5), timeout=0.2)
+        ck("bounded call times out", False)
+    except D.DocumentTranslationError as e:
+        ck("bounded call times out",
+           "timed out" in str(e) and _time.monotonic() - t0 < 3,
+           str(e))
+
     print("== cancellation ==")
     src = os.path.join(tmp, "many.txt")
     out = os.path.join(tmp, "many.out.txt")
