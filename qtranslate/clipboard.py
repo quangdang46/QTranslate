@@ -74,6 +74,29 @@ def sequence() -> int:
         return -1
 
 
+def signature():
+    """Cheap content signature of the clipboard, for change detection.
+
+    .tmp ``SystemClipboard.signature`` / ``SignatureClipboardChangeMonitor``:
+    the fallback change monitor on platforms WITHOUT a generation
+    counter (everything non-Windows upstream -- the port's macOS
+    ``changeCount`` already covers darwin). Upstream hashes the flavor
+    list plus the text; pyperclip exposes text only, so this hashes the
+    text -- the same "most changes are seen, identical re-copy is not"
+    contract, and a failed read returns None, which callers must treat
+    as "not a change" (never as a confirmed one).
+    """
+    try:
+        import pyperclip
+        import zlib
+        text = pyperclip.paste()
+    except Exception:
+        return None
+    if text is None:
+        return None
+    return zlib.crc32(str(text).encode("utf-8", "replace"))
+
+
 def snapshot():
     """Capture the clipboard's full contents for later restore.
 

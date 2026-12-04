@@ -1146,6 +1146,17 @@ class PopupWindow(QWidget):
             self._start_idle_timer()
         super().leaveEvent(event)
 
+    def focusInEvent(self, event):               # noqa: N802 (Qt name)
+        # .tmp windowGainedFocus/windowLostFocus BOTH restart the
+        # countdown: focus churn counts as activity, so a popup that
+        # just took or lost focus gets a fresh idle budget.
+        self._start_idle_timer()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):              # noqa: N802 (Qt name)
+        self._start_idle_timer()
+        super().focusOutEvent(event)
+
     def keyPressEvent(self, event):             # noqa: N802 (Qt name)
         """Esc closes the popup (native's hotkey); Ctrl+P toggles the
         pin. A pinned popup ignores Escape -- .tmp guards onDismiss

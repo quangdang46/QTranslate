@@ -3,6 +3,14 @@
 Skips capture when the foreground window's class (or process) is in the
 Options.json Exceptions.Disabled blocklist. Matcher is case-insensitive
 exact (wcsicmp); empty side matches anything.
+
+Platform coverage: the native binary this ports is Win32-only, and the
+Kotlin rewrite (.tmp) has NO foreground-exclusion feature at all -- so
+there is no upstream Linux equivalent to port. Windows queries
+GetForegroundWindow; macOS (a port addition, not an upstream feature)
+uses NSWorkspace's frontmost app; Linux returns the empty pair, which
+``foreground_excluded`` treats as fail-OPEN (nothing excluded) rather
+than silently killing every hotkey on an unqueryable desktop.
 """
 import ctypes
 from ctypes import wintypes

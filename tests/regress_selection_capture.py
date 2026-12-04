@@ -145,9 +145,10 @@ ck("a refused copy does not poll at all", _sleeps == [], repr(_sleeps))
 _sleeps = []
 text = selection.copy_selection(
     backend=object(), send=lambda c: False, read=lambda: "OLD",
-    sequence=lambda: -1, sleep=lambda s: _sleeps.append(s),
+    sequence=lambda: -1, signature=lambda: None,
+    sleep=lambda s: _sleeps.append(s),
     pressed=lambda k: False)
-ck("a refused Ctrl+C with no counter still reads once",
+ck("a refused Ctrl+C with no monitor still reads once",
    text == "OLD", repr(text))
 ck("a refused copy on a blind platform does not wait",
    _sleeps == [], repr(_sleeps))
@@ -159,12 +160,94 @@ ck("a refused copy on a blind platform does not wait",
 _sleeps = []
 text = selection.copy_selection(
     backend=object(), send=lambda c: True, read=lambda: "NEW",
-    sequence=lambda: -1, sleep=lambda s: _sleeps.append(s),
+    sequence=lambda: -1, signature=lambda: None,
+    sleep=lambda s: _sleeps.append(s),
     pressed=lambda k: False)
-ck("without a sequence counter it still returns the text",
+ck("without any change monitor it still returns the text",
    text == "NEW", repr(text))
 ck("the fallback pause is bounded and short",
    len(_sleeps) == 1 and _sleeps[0] <= 0.25, repr(_sleeps))
+
+# --- no sequence counter but a signature monitor (.tmp fallback) ------
+# sequence() is -1 (no generation counter -- the Linux case) but the
+# content signature CAN be read, so the capture polls the hash exactly
+# like upstream's SignatureClipboardChangeMonitor: a changed signature
+# is the proof the copy landed.
+def _sig_seq():
+    return -1
+
+
+_sig_calls = {"n": 0}
+
+
+def _sig():
+    _sig_calls["n"] += 1
+    # The copy "lands" on the third signature read.
+    return "OLD" if _sig_calls["n"] < 3 else "NEW"
+
+
+_sleeps = []
+text = selection.copy_selection(
+    backend=object(), send=lambda c: True, read=lambda: "NEW",
+    sequence=_sig_seq, signature=_sig,
+    sleep=lambda s: _sleeps.append(s),
+    pressed=lambda k: False)
+ck("a changed signature proves the copy on a counter-less platform",
+   text == "NEW", repr(text))
+
+# Same platform, copy delivered but the signature NEVER moves: the
+# frontmost app had no selection -- "" not the stale clipboard, the
+# same fail-closed answer the sequence path gives.
+_sleeps = []
+text = selection.copy_selection(
+    backend=object(), send=lambda c: True, read=lambda: "OLD",
+    sequence=_sig_seq, signature=lambda: "SAME",
+    sleep=lambda s: _sleeps.append(s),
+    pressed=lambda k: False)
+ck("an unmoved signature returns empty, not stale clipboard",
+   text == "" and selection.last_reason() == "sig-unchanged",
+   repr((text, selection.last_reason())))
+ck("the signature poll is bounded",
+   len([s for s in _sleeps if isinstance(s, float)]) == 8,
+   repr(_sleeps))
+
+# A refused copy WITH a readable signature fails closed too (.tmp
+# CopyOutcome.InjectionFailed): the monitor exists, so "nothing was
+# copied" is provable -- no blind read.
+_sleeps = []
+text = selection.copy_selection(
+    backend=object(), send=lambda c: False, read=lambda: "OLD",
+    sequence=_sig_seq, signature=lambda: "S",
+    sleep=lambda s: _sleeps.append(s),
+    pressed=lambda k: False)
+ck("a refused Ctrl+C with a signature monitor returns empty",
+   text == "" and selection.last_reason() == "send-refused+sig",
+   repr((text, selection.last_reason())))
+ck("a refused copy with a monitor does not wait",
+   _sleeps == [], repr(_sleeps))
+
+# A signature read that FAILS mid-poll is not a change (.tmp
+# hasChangedSince returns false on null): None samples are skipped.
+_sig2 = {"n": 0}
+
+
+def _flaky_sig():
+    _sig2["n"] += 1
+    if _sig2["n"] == 1:
+        return "OLD"                    # mark token
+    if _sig2["n"] < 4:
+        return None                     # unreadable: not a change
+    return "NEW"                        # lands on the fourth read
+
+
+_sleeps = []
+text = selection.copy_selection(
+    backend=object(), send=lambda c: True, read=lambda: "NEW",
+    sequence=_sig_seq, signature=_flaky_sig,
+    sleep=lambda s: _sleeps.append(s),
+    pressed=lambda k: False)
+ck("failed signature reads are not changes; a later one still lands",
+   text == "NEW", repr(text))
 
 # --- a transient -1 is probed once, then treated as a real counter -----
 # First sample -1, probe returns 100: the platform DOES have a counter,

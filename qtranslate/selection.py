@@ -152,7 +152,8 @@ def last_reason() -> str:
 def copy_selection(backend=None, send=None, read=None, sequence=None,
                    sleep=None, pressed=None,
                    start_ms=BACKOFF_START_MS, cap_ms=BACKOFF_CAP_MS,
-                   steps=BACKOFF_STEPS, snapshot=None, restore=None) -> str:
+                   steps=BACKOFF_STEPS, snapshot=None, restore=None,
+                   signature=None) -> str:
     """Synthesize Ctrl+C and return the text that copy produced.
 
     ``backend`` is the key backend to inject in tests (the ``keyboard``
@@ -160,7 +161,9 @@ def copy_selection(backend=None, send=None, read=None, sequence=None,
     ``pressed`` are the other seams, all defaulted, so the behaviour is
     testable without a real clipboard or a real keystroke. ``snapshot``
     and ``restore`` are the clipboard-snapshot seams, likewise defaulted
-    to ``clipboard.snapshot``/``clipboard.restore``.
+    to ``clipboard.snapshot``/``clipboard.restore``. ``signature`` is the
+    content-hash monitor seam (.tmp ``SignatureClipboardChangeMonitor``),
+    consulted only where no generation counter exists.
 
     Returns ``""`` when nothing provably new was captured: modifiers
     still held at the neutralization deadline, a copy that cannot be
@@ -171,9 +174,9 @@ def copy_selection(backend=None, send=None, read=None, sequence=None,
     after the copy (.tmp ``CaptureFailure.RESTORE_FAILED`` -- the action
     is NOT dispatched on unrestored clipboard state). The
     clipboard-as-it-stands fallback survives ONLY where the platform
-    has no sequence counter at all (the copy could not be proven either
-    way -- the "copy could not be attempted" semantic), pinned in
-    ``tests/regress_selection_capture.py``.
+    has neither a sequence counter nor a readable signature (the copy
+    could not be proven either way -- the "copy could not be attempted"
+    semantic), pinned in ``tests/regress_selection_capture.py``.
     """
     from qtranslate import clipboard, sendkeys
 
@@ -184,6 +187,8 @@ def copy_selection(backend=None, send=None, read=None, sequence=None,
     sleep = sleep or _default_sleep
     snapshot = snapshot or clipboard.snapshot
     restore = restore or clipboard.restore
+    if signature is None:
+        signature = getattr(clipboard, "signature", None)
 
     # Neutralization (.tmp awaitCopyNeutral / TriggerNeutralizer): NO
     # contaminating modifier may still be held when the synthetic Copy
@@ -216,7 +221,7 @@ def copy_selection(backend=None, send=None, read=None, sequence=None,
         return ""
     try:
         out = _capture_after_snapshot(
-            backend, send, read, sequence, sleep, before,
+            backend, send, read, sequence, sleep, signature, before,
             start_ms, cap_ms, steps)
         if not out and _LAST_REASON == "ok":
             _LAST_REASON = "empty-read"
@@ -265,7 +270,7 @@ def _restore_with_retry(restore, snap, sleep) -> bool:
 
 
 def _capture_after_snapshot(backend, send, read, sequence, sleep,
-                            before, start_ms, cap_ms, steps):
+                            signature, before, start_ms, cap_ms, steps):
     global _LAST_REASON
     from qtranslate import sendkeys
 
@@ -284,28 +289,65 @@ def _capture_after_snapshot(backend, send, read, sequence, sleep,
             before = probe
     seq_ok = before is not None and before >= 0
 
+    # .tmp ClipboardChangeMonitors.create: where no generation counter
+    # exists the fallback monitor is a content SIGNATURE (flavors+text
+    # hash upstream; text hash here). Its token is taken before the
+    # copy goes out, like upstream's mark(). None means the clipboard
+    # cannot be observed at all -- the blind single-read fallback below
+    # is the port's last resort for that case only.
+    sig_before = None
+    if not seq_ok and signature is not None:
+        try:
+            sig_before = signature()
+        except Exception:
+            sig_before = None
+
     delivered = sendkeys.send("ctrl+c", backend=backend) if send is None \
         else send("ctrl+c")
     if not delivered:
-        # The copy was refused before it went out. Where a sequence
-        # counter exists that is PROOF nothing was copied -- the
-        # clipboard still holds whatever it held before, i.e. stale by
-        # definition, so fail closed with "". Only where the platform
-        # has no counter at all is the copy's fate unobservable, and
-        # only there does the bounded read fallback survive (the "copy
-        # could not be attempted" semantic; no copy means the clipboard
-        # cannot have changed, so no wait is needed either).
-        _LAST_REASON = ("send-refused+seq" if seq_ok
+        # The copy was refused before it went out. Where a change
+        # monitor exists (sequence counter OR signature) that is proof
+        # nothing was copied -- the clipboard still holds whatever it
+        # held before, i.e. stale by definition, so fail closed with "".
+        # (.tmp CopyOutcome.InjectionFailed -> CaptureResult.Failed.)
+        # Only where NO monitor can observe the clipboard is the copy's
+        # fate unobservable, and only there does the bounded read
+        # fallback survive (the "copy could not be attempted" semantic;
+        # no copy means the clipboard cannot have changed, so no wait
+        # is needed either).
+        _LAST_REASON = ("send-refused+seq" if seq_ok else
+                        "send-refused+sig" if sig_before is not None
                         else "send-refused-no-seq")
-        return "" if seq_ok else read()
+        return "" if (seq_ok or sig_before is not None) else read()
 
     if not seq_ok:
-        # No sequence counter on this platform: nothing to poll, so
-        # take one bounded pause and read -- the copy could not be
-        # proven either way.
-        sleep(0.15)
-        _LAST_REASON = "no-seq-read"
-        return read()
+        if sig_before is None:
+            # No sequence counter AND no readable signature on this
+            # platform: nothing to poll, so take one bounded pause and
+            # read -- the copy could not be proven either way.
+            sleep(0.15)
+            _LAST_REASON = "no-seq-read"
+            return read()
+        # Signature monitor (.tmp SignatureClipboardChangeMonitor):
+        # poll the content hash on the same bounded backoff; a CHANGED
+        # hash is the proof the copy landed. A failed signature read is
+        # NOT a change (upstream hasChangedSince returns false on null),
+        # and an identical re-copy is undetectable -- the same
+        # documented limitation upstream carries off Windows.
+        wait_ms = start_ms
+        for _ in range(steps):
+            sleep(wait_ms / 1000.0)
+            try:
+                now_sig = signature()
+            except Exception:
+                now_sig = None
+            if now_sig is not None and now_sig != sig_before:
+                _LAST_REASON = "ok"
+                return read()
+            wait_ms = min(wait_ms * 2, cap_ms)
+        # No confirmed change is not proof nothing was selected.
+        _LAST_REASON = "sig-unchanged"
+        return ""
 
     wait_ms = start_ms
     for _ in range(steps):
