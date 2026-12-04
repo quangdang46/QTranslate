@@ -143,11 +143,12 @@ ck("menu 3 has native's 5 items",
 ck("menu 10 has native's 9 items",
    len(dict(locale.menu_labels(pack, 10))) == 9)
 
-# --- disabled-not-faked: menu 4's undone item has no handler -----------
+# --- menu 4's "Always detect language" is wired to Auto-detect ---------
 _main = src("main_window.py")
-ck("Always detect language is drawn disabled (no port op yet)",
+ck("Always detect language pins source to auto",
    "Always detect language" in _main
-   and "(30, \"Always detect language\", None)" in _main)
+   and "_always_detect" in _main
+   and "set_source_by_name(names[0])" in _main)
 
 if fail:
     print("FAIL %d/%d" % (len(fail), n[0]))

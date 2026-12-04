@@ -1272,12 +1272,12 @@ class MainWindow(Base):
         ops = [
             # Native's Reset puts the combo back to its default; Edit...
             # opens the Languages page, which is where the native edits
-            # the list. "Always detect language" is a source-side
-            # behaviour with no port-side operation yet, so it is drawn
-            # disabled rather than faked.
+            # the list. "Always detect language" pins the source combo
+            # to Auto-detect -- the first entry source_names() always
+            # leads with.
             (10, "Reset", lambda: self.app.set_default_languages()),
             (20, "Edit...", self.app.open_languages_page),
-            (30, "Always detect language", None),
+            (30, "Always detect language", self._always_detect),
         ]
         for item_id, default, fn in ops:
             act = QAction(lab.get(item_id, default), self)
@@ -1289,6 +1289,20 @@ class MainWindow(Base):
         m = append_extensions(m, self, self.app, "language")
         m.exec(self.cmb_src.mapToGlobal(
             self.cmb_src.rect().bottomLeft()))
+
+    def _always_detect(self):
+        """Menu 4 "Always detect language": pin the source combo to
+        Auto-detect (source_names() always leads with it)."""
+        try:
+            names = self.app.source_names()
+            if not names:
+                return
+            self.app.set_source_by_name(names[0])
+            self.cmb_src.blockSignals(True)
+            self.cmb_src.setCurrentText(names[0])
+            self.cmb_src.blockSignals(False)
+        except Exception:
+            pass
 
     def _service_clicked(self, _e):
         self.app.open_service_page()
