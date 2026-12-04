@@ -265,6 +265,13 @@ class RetryPolicy:
     base_delay: float = 0.2
     max_delay: float = 0.8
     honor_retry_after: bool = True
+    # Wall-clock cap for ONE provider's whole run (retries included) before
+    # the router abandons it and moves to the next fallback. 0 = unbounded
+    # (legacy; tests inject fake clocks and stay synchronous). Without a
+    # cap a single dead endpoint can consume the entire shared budget on
+    # its socket timeout and starve every fallback (found live 2026-12-04:
+    # babylon's dead host burned all 10s, google was never tried).
+    per_provider_timeout: float = 0.0
 
     def delay_for(self, attempt: int) -> float:
         """Exponential backoff, capped. ``attempt`` is 1-based."""
@@ -727,6 +734,46 @@ class FallbackRouter:
             return bool(self.result_is_valid(value))
         return True
 
+    def _run_provider(self, fn, name, budget, on_event):
+        """``run_provider`` bounded by ``policy.per_provider_timeout``.
+
+        The provider callable is a blocking socket call; without a cap its
+        own timeout can equal the whole route budget and starve every
+        fallback. When the cap is set the call runs on a daemon thread and
+        the router moves on at the deadline — the abandoned thread still
+        finishes (socket timeout) but its result is discarded, which is
+        honest: the provider did not answer in time.
+        """
+        cap = self.policy.per_provider_timeout
+        if cap <= 0:
+            return run_provider(fn, name, policy=self.policy, budget=budget,
+                                on_event=on_event)
+        limit = min(cap, budget.remaining())
+        if limit <= 0:
+            return Failure(name, ErrorKind.TIMEOUT, None,
+                           "budget exhausted before call", 0, 0.0)
+        import threading
+        box = {}
+
+        def _worker():
+            try:
+                box["outcome"] = run_provider(
+                    fn, name, policy=self.policy, budget=budget,
+                    on_event=on_event)
+            except Exception as exc:  # noqa: BLE001 -- never lose the route
+                box["outcome"] = Failure(name, classify(exc), None,
+                                         str(exc)[:200], 1, 0.0)
+
+        t = threading.Thread(target=_worker, daemon=True,
+                             name=f"qt-provider-{name}")
+        t.start()
+        t.join(limit)
+        if t.is_alive():
+            return Failure(name, ErrorKind.TIMEOUT, None,
+                           f"per-provider deadline {limit:.1f}s", 1, limit)
+        return box.get("outcome") or Failure(
+            name, ErrorKind.TIMEOUT, None, "provider thread lost", 1, limit)
+
     def _alive(self, name: str) -> bool:
         """A provider worth spending budget on: registered and not skippable."""
         return name in self.callables and not self.health.get(name).skippable
@@ -779,9 +826,7 @@ class FallbackRouter:
             def _call(_fn=fn):
                 return _fn(text, src, tgt)
 
-            outcome = run_provider(_call, name, policy=self.policy,
-                                   budget=budget, clock=budget._clock,
-                                   on_event=on_event)
+            outcome = self._run_provider(_call, name, budget, on_event)
             if isinstance(outcome, Success) and self._usable(outcome.value):
                 self.health.record_success(name)
                 attempts += outcome.attempts
@@ -931,6 +976,14 @@ class ProviderRouter:
     def __init__(self, callables: dict, *, order=None, health=None,
                  policy: RetryPolicy | None = None, remove_line_breaks=False,
                  max_chars=5000, logger=None):
+        if policy is None:
+            # Production default: cap each provider at ~60% of the route
+            # budget so one dead endpoint cannot starve the fallbacks
+            # (10s budget -> 6s cap, leaving >=4s for the next provider).
+            # An explicit policy keeps whatever the caller set.
+            policy = RetryPolicy(
+                per_provider_timeout=min(
+                    6.0, RetryPolicy().total_budget * 0.6))
         self.router = FallbackRouter(callables, order=order, health=health,
                                      policy=policy)
         self.remove_line_breaks = remove_line_breaks
