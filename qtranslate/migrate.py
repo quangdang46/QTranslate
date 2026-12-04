@@ -616,9 +616,17 @@ def _fresh_kotlin_config() -> dict:
     Mirrors ``ServicePreset.createDefault()`` + ``Configuration.DEFAULT`` so
     the Kotlin app decodes a complete configuration rather than empty
     ``servicePresets`` (whose deserialization default is ``emptyList()``,
-    NOT the companion's default preset). ``configVersion`` is stamped with
-    the schema version this build writes (ConfigMigrator.CURRENT_VERSION = 7)
-    so no migration runs on it.
+    NOT the companion's default preset).
+
+    ``configVersion`` is deliberately 7, NOT the current
+    ``ConfigMigrator.CURRENT_VERSION`` (13): the port does not model the
+    v8+ ``ocrHotkeys``/``writingHotkeys`` collections or ``windowLayout``,
+    so stamping 13 would leave those fields decoding to ``emptyList()``
+    with no migration left to fill them. Stamping 7 makes the Kotlin
+    app's own migrator run v7 -> v13 on first open, which publishes the
+    OCR/writing hotkey defaults and derives a window layout from the v10
+    fields (absent -> defaults) -- the additive path, never a rewrite of
+    what the port wrote.
     """
     preset_id = str(uuid.uuid4())
     return {

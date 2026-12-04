@@ -2,7 +2,9 @@
 
 All HTTP stubbed: _post and the Mozhi fallback are replaced; asserts
 the form body, response parsing, language mapping, pacing contract,
-and the InvalidResponse -> Mozhi fallback path.
+and the non-429 HTTP-error -> Mozhi fallback path (upstream
+ServiceUnavailableError mapping; 429 RateLimitError and network
+errors do not fall back).
 """
 import io
 import json
@@ -111,7 +113,14 @@ def main():
     finally:
         yw._post, yw._via_mozhi = orig_post, orig_mozhi
 
-    # --- 5xx -> Mozhi; 4xx -> raise ----------------------------------------
+    # --- every non-429 HTTP status -> Mozhi; 429 -> raise ---------------
+    # Upstream KtorHttpClient maps ALL non-200 statuses to ServiceError
+    # (401/403/402 -> AuthenticationError -> mapTransportError rewrites
+    # to ServiceUnavailableError; everything else ->
+    # ServiceUnavailableError), and YandexWebClient falls back to Mozhi
+    # on InvalidResponse OR ServiceUnavailable -- i.e. on every HTTP
+    # status EXCEPT 429 (RateLimitError). Network errors do NOT fall
+    # back either (they map to NetworkError/TimeoutError).
     def http_error(code):
         return urllib.error.HTTPError(
             yw.ENDPOINT, code, "err", {}, io.BytesIO(b""))
@@ -130,13 +139,41 @@ def main():
     finally:
         yw._post, yw._via_mozhi = orig_post, orig_mozhi
 
-    yw._post = raising_post(403)
+    for code in (400, 401, 403, 404, 418, 500, 502, 503):
+        yw._post = raising_post(code)
+        yw._via_mozhi = fake_mozhi
+        try:
+            mozhi_calls.clear()
+            check(yw.translate("x", "auto", "vi") == "MOZHI-OK",
+                  "%d -> mozhi" % code)
+        finally:
+            yw._post, yw._via_mozhi = orig_post, orig_mozhi
+
+    yw._post = raising_post(429)
+    yw._via_mozhi = lambda t, tl: (_ for _ in ()).throw(
+        AssertionError("mozhi must not run on 429"))
     try:
         try:
             yw.translate("x", "auto", "vi")
-            check(False, "4xx should raise")
+            check(False, "429 should raise")
         except RuntimeError as e:
-            check("403" in str(e), "4xx surfaces HTTP code")
+            check("rate" in str(e).lower() or "429" in str(e),
+                  "429 surfaces rate-limit msg")
+    finally:
+        yw._post, yw._via_mozhi = orig_post, orig_mozhi
+
+    def net_error_post(url, data):
+        raise OSError("dns down")
+
+    yw._post = net_error_post
+    yw._via_mozhi = lambda t, tl: (_ for _ in ()).throw(
+        AssertionError("mozhi must not run on network error"))
+    try:
+        try:
+            yw.translate("x", "auto", "vi")
+            check(False, "network error should raise")
+        except RuntimeError as e:
+            check("unavailable" in str(e), "network error msg")
     finally:
         yw._post, yw._via_mozhi = orig_post, orig_mozhi
 

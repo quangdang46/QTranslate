@@ -175,20 +175,39 @@ def _web_code(code: str) -> str:
     return c.split("-")[0].lower()
 
 
+def _utf16_units(text: str) -> int:
+    """UTF-16 code units -- the unit Kotlin's ``String.length`` counts.
+
+    MAX_WEB_CHARACTERS is a UTF-16-unit budget upstream; Python's
+    ``len`` counts code points, so astral characters (emoji, rare CJK
+    ext) would let a "5000-char" chunk exceed the real limit. Counting
+    units keeps the chunker honest; slicing on code-point boundaries
+    already guarantees no surrogate pair is split (the Kotlin
+    ``isHighSurrogate`` guard has no Python analogue).
+    """
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in text)
+
+
 def _split_for_web(text: str):
-    """splitForWeb: <=5000-char chunks on a whitespace boundary in the
-    chunk's second half."""
+    """splitForWeb: <=5000 UTF-16-unit chunks on a whitespace boundary
+    in the chunk's second half (Kotlin ``end-1 downTo start+2500`` is
+    INCLUSIVE, so the search reaches ``start + 2500``)."""
     text = text or ""
-    if len(text) <= WEB_MAX_CHARS:
+    if _utf16_units(text) <= WEB_MAX_CHARS:
         return [text]
     chunks = []
     start = 0
     n = len(text)
     while start < n:
         end = min(start + WEB_MAX_CHARS, n)
+        # A 5000-code-point window can hold more than 5000 UTF-16 units;
+        # shrink until the slice fits the upstream budget.
+        while end > start and _utf16_units(text[start:end]) \
+                > WEB_MAX_CHARS:
+            end -= 1
         if end < n:
             boundary = None
-            for i in range(end - 1, start + WEB_MAX_CHARS // 2, -1):
+            for i in range(end - 1, start + WEB_MAX_CHARS // 2 - 1, -1):
                 if text[i].isspace():
                     boundary = i
                     break
@@ -300,18 +319,30 @@ def _official_code(code: str, source: bool = False) -> str:
     return c
 
 
+def _official_base_url(api_key: str) -> str:
+    """DeepLSettings.baseUrl(): a key ending ``:fx`` is a Free-plan key
+    and must hit api-free.deepl.com; everything else is api.deepl.com."""
+    if api_key.lower().endswith(":fx"):
+        return "https://api-free.deepl.com"
+    return OFFICIAL_HOST
+
+
 def official_translate(text: str, sl: str, tl: str,
                        api_key: str) -> str:
-    """POST api.deepl.com/v2/translate -- DeepLTranslatorService.
-    translateOfficial's request/response shape."""
+    """POST {base}/v2/translate -- DeepLTranslatorService.
+    translateOfficial's request/response shape. Auth rides the
+    ``Authorization: DeepL-Auth-Key`` header like upstream's
+    ``authHeaders()`` -- never the ``?key=`` query (which would leak
+    the key into logs and proxies)."""
     body = {"text": [limit_source(text)],
             "target_lang": _official_code(tl)}
     if sl and sl.upper() != "AUTO":
         body["source_lang"] = _official_code(sl, source=True)
     req = urllib.request.Request(
-        OFFICIAL_HOST + "/v2/translate?key=" + api_key,
+        _official_base_url(api_key) + "/v2/translate",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"})
+        headers={"Content-Type": "application/json",
+                 "Authorization": "DeepL-Auth-Key " + api_key})
     with common.http_open(req) as r:
         obj = json.loads(r.read().decode("utf-8"))
     translations = obj.get("translations") or []
@@ -342,7 +373,11 @@ def translate(text: str, sl=1, tl=17) -> str:
         try:
             return official_translate(text, sl_code, tl_code, api_key)
         except urllib.error.HTTPError as e:
-            if getattr(e, "code", None) in (401, 403):
+            # Upstream latches rejectedApiKey only on
+            # ServiceError.AuthenticationError -- which KtorHttpClient
+            # produces for 401/403 AND 402 (PaymentRequired). Other
+            # failures fall through to the web endpoint WITHOUT latching.
+            if getattr(e, "code", None) in (401, 402, 403):
                 _rejected_key[0] = api_key
                 if not _key_rejected_notified[0]:
                     _key_rejected_notified[0] = True

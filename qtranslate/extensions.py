@@ -848,6 +848,30 @@ class ExtensionManager:
                 lambda w, sl, tl: _GD.lookup(w, sl or "en", tl or ""))
         except Exception:
             pass
+        # plugins/reverso-services ReversoDictionaryService port
+        # (services/reverso.lookup): cps.reverso.net/api2/TranslateWord
+        # -- direction API, pos map, isGood context filtering. The
+        # built-in "reverso" dictionary stays the native Service.js
+        # scrape; this is the plugin's bilingual entry.
+        try:
+            from qtranslate.services import reverso as _REV
+            self._rg.DICT_EXT.setdefault(
+                "reverso-dict",
+                lambda w, sl, tl: _REV.lookup(w, sl or "en", tl or ""))
+        except Exception:
+            pass
+        # plugins/wikimedia-reference WikipediaService port
+        # (services/wikimedia.wikipedia_lookup): the REST search/page
+        # endpoint -- description + stripped excerpt as definitions.
+        # Distinct from the built-in "wikipedia" (native Service.js
+        # HTML scrape); Wiktionary/Commons already have their ports.
+        try:
+            from qtranslate.services import wikimedia as _WM
+            self._rg.DICT_EXT.setdefault(
+                "wikipedia-rest",
+                lambda w, sl, tl: _WM.wikipedia_lookup(w, sl or "en"))
+        except Exception:
+            pass
 
     # -- registration ---------------------------------------------------
     def register(self, name, fn, replaces=None):

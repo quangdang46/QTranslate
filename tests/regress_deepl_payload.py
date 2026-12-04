@@ -45,7 +45,12 @@ src = open("qtranslate/services/deepl.py", encoding="utf-8").read()
 ck("official endpoint constant",
    'OFFICIAL_HOST = "https://api.deepl.com"' in src)
 ck("official path /v2/translate",
-   '"/v2/translate?key="' in src)
+   '"/v2/translate"' in src)
+ck("official auth header (not ?key= query)",
+   '"Authorization": "DeepL-Auth-Key "' in src
+   and "translate?key=" not in src)
+ck(":fx free keys hit api-free host",
+   "api-free.deepl.com" in src and "_official_base_url" in src)
 ck("translate() tries official when keyed",
    "_deepl_api_key()" in src and "official_translate(" in src)
 ck("official failure falls through to web",
@@ -76,9 +81,9 @@ ck("short text is one chunk", D._split_for_web("hello") == ["hello"])
 long_text = "word " * 1200 + "END"
 chunks = D._split_for_web(long_text)
 ck(">5000 chars splits", len(chunks) > 1, str(len(chunks)))
-ck("chunks respect the cap",
-   all(len(c) <= D.WEB_MAX_CHARS for c in chunks),
-   str([len(c) for c in chunks]))
+ck("chunks respect the UTF-16 unit cap",
+   all(D._utf16_units(c) <= D.WEB_MAX_CHARS for c in chunks),
+   str([D._utf16_units(c) for c in chunks]))
 ck("chunks reassemble the input", "".join(chunks) == long_text)
 
 # request body shape via a stubbed post

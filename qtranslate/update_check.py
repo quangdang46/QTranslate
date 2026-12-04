@@ -40,28 +40,63 @@ _USER_AGENT = "qtranslate-re update-check"
 MAX_NOTES_CHARS = 4000
 
 
-def _version_tuple(text: str) -> tuple:
-    """Numeric version tuple from a tag like ``v1.2.3`` or ``6.10.0``.
+_SEMVER = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 
-    Non-numeric parts (``v`` prefix, ``-rc1`` suffixes) are ignored;
-    missing components compare as 0, mirroring the reference's
-    ``VersionInfo.isNewerThan`` leniency.
-    """
-    m = re.search(r"(\d+(?:\.\d+)*)", text or "")
+
+def _parse_version(raw: str):
+    """``VersionInfo.parseVersion``: strict SemVer after stripping a
+    leading ``v``/``V`` (``SEMVER.matchEntire``). Returns
+    ``(major, minor, patch, prerelease-or-None)`` or ``None`` -- a tag
+    like ``release-2025`` or ``1.2`` does NOT parse (upstream returns
+    false for it, never a guess). Numeric prerelease identifiers with
+    leading zeros invalidate the whole version, like upstream's check."""
+    stripped = re.sub(r"^[vV]", "", raw or "", count=1)
+    m = _SEMVER.fullmatch(stripped)
     if not m:
-        return ()
-    return tuple(int(p) for p in m.group(1).split("."))
+        return None
+    pre = m.group(4)
+    prerelease = pre.split(".") if pre else None
+    if prerelease and any(len(p) > 1 and p[0] == "0"
+                          and p.isdigit() for p in prerelease):
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)),
+            prerelease)
+
+
+def _version_key(v):
+    """Orderable key for a parsed version -- SemVer precedence.
+
+    Build-metadata is ignored by the regex; prerelease compares per
+    SemVer §11: a version WITHOUT prerelease outranks one with it, and
+    identifiers compare numerically when both numeric (shorter length
+    first for equal-length-free comparison upstream does by length then
+    lexically), numeric identifiers rank below alphanumeric ones, and a
+    shorter prerelease list outranks a longer one when all shared
+    identifiers are equal.
+    """
+    major, minor, patch, pre = v
+    if pre is None:
+        # stable outranks any prerelease of the same base: use a
+        # sentinel that sorts AFTER every prerelease tag.
+        return (major, minor, patch, (1,), ())
+    ids = []
+    for p in pre:
+        ids.append((0, len(p), p) if p.isdigit() else (1, 0, p))
+    return (major, minor, patch, (0,), tuple(ids))
 
 
 def is_newer(tag: str, current: str = APP_VERSION) -> bool:
-    """True when ``tag`` names a newer release than ``current``."""
-    new, old = _version_tuple(tag), _version_tuple(current)
-    if not new or not old:
+    """True when ``tag`` names a newer release than ``current``.
+
+    Strict SemVer compare (``VersionInfo.isNewerThan``): unparseable
+    tags compare as not-newer, never as a partial tuple."""
+    new, old = _parse_version(tag), _parse_version(current)
+    if new is None or old is None:
         return False
-    n = max(len(new), len(old))
-    new += (0,) * (n - len(new))
-    old += (0,) * (n - len(old))
-    return new > old
+    return _version_key(new) > _version_key(old)
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +237,8 @@ def check_for_update(timeout: int = TIMEOUT_SECONDS,
     req = urllib.request.Request(
         RELEASES_URL,
         headers={"Accept": "application/vnd.github+json",
+                 # Updater.fetchRelease sends both GitHub API headers.
+                 "X-GitHub-Api-Version": "2022-11-28",
                  "User-Agent": _USER_AGENT})
     try:
         # Route through the shared net layer so the check honors

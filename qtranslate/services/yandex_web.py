@@ -176,15 +176,21 @@ def translate(text, sl="auto", tl="en") -> str:
     try:
         out = _parse(_post(ENDPOINT, _form(text, provider_tl)))
     except urllib.error.HTTPError as exc:
-        # Kotlin retries via Mozhi on ServiceUnavailable-class errors
-        # (5xx); 4xx transport errors surface unchanged.
+        # Kotlin's HttpClient maps EVERY non-200 status to a
+        # ServiceError: 401/403/402 -> AuthenticationError (which
+        # mapTransportError rewrites to ServiceUnavailableError), 429 ->
+        # RateLimitError, everything else -> ServiceUnavailableError.
+        # The client then falls back to Mozhi on InvalidResponse OR
+        # ServiceUnavailable -- i.e. on every HTTP status EXCEPT 429.
+        # Network-level failures map to NetworkError/TimeoutError and
+        # do NOT fall back (the generic handler below).
         _last_request_at[0] = time.monotonic()
-        if exc.code >= 500:
-            return _via_mozhi(text, provider_tl)
-        raise RuntimeError(
-            "Yandex Web rejected the request (HTTP %d). The unofficial "
-            "free endpoint may have changed or may be temporarily "
-            "blocking requests." % exc.code)
+        if exc.code == 429:
+            raise RuntimeError(
+                "Yandex Web is rate-limited. This unofficial free "
+                "endpoint may be temporarily unavailable; try again "
+                "later.")
+        return _via_mozhi(text, provider_tl)
     except Exception as exc:
         _last_request_at[0] = time.monotonic()
         raise RuntimeError(
