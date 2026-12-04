@@ -14,13 +14,14 @@ from .base import OptionsBase, cfg_load, cfg_section, cfg_set, check, \
 class InternetPage(OptionsBase):
     SEL = 2
     # The port-owned "Retries" group (.tmp NetworkPanel) extends the
-    # native-measured 362px page, same precedent as AdvancedPage.
-    SIZE = (644, 452)
+    # native-measured 362px page, same precedent as AdvancedPage. The
+    # AI group's "Capability overrides" button grew the page again.
+    SIZE = (644, 480)
     CHROME = dict(OptionsBase.CHROME)
-    CHROME["panel"] = (4, 29, 142, 414)
-    CHROME["shadow_row"] = (3, 443, 144, 1)
-    CHROME["rule"] = (448, 3, 638)
-    CHROME["buttons"] = {k: (x, y + 90, w, sh)
+    CHROME["panel"] = (4, 29, 142, 442)
+    CHROME["shadow_row"] = (3, 471, 144, 1)
+    CHROME["rule"] = (476, 3, 638)
+    CHROME["buttons"] = {k: (x, y + 118, w, sh)
                          for k, (x, y, w, sh)
                          in OptionsBase.CHROME["buttons"].items()}
 
@@ -118,7 +119,7 @@ class InternetPage(OptionsBase):
         # (AIPlugin.validateSettings) -- an invalid edit reverts the
         # field instead of persisting a partial state.
         gen = cfg_section("General")
-        group(self, 152, 205, 484, 145, "AI Translate")
+        group(self, 152, 205, 484, 170, "AI Translate")
         try:
             from qtranslate import config as _Cfg
             from qtranslate import secrets as _Sec
@@ -180,23 +181,39 @@ class InternetPage(OptionsBase):
             f.editingFinished.connect(
                 lambda w=f, k=key: _ai_commit(w, k))
 
+        # The six per-capability override profiles have no native page
+        # (upstream: the ai-services plugin settings dialog); the port's
+        # host is a small dialog writing the same Ai<Cap>* keys.
+        from qtranslate.qt.widgets import button as _qbutton
+        _caps_btn = _qbutton(self, 158, 344, 190,
+                             "Per-capability overrides…")
+
+        def _open_ai_caps(_c=False):
+            try:
+                from qtranslate.qt.options.ai_profiles import \
+                    AIProfilesDialog
+                AIProfilesDialog(self).exec()
+            except Exception:
+                pass
+        _caps_btn.clicked.connect(_open_ai_caps)
+
         # .tmp NetworkPanel retry rows (NetworkConfig): shared policy
         # for every provider -- 429 retries any method, 5xx only
         # idempotent ones, exponential backoff honouring Retry-After.
-        group(self, 152, 362, 484, 80, "Retries")
-        rb = check(self, 158, 394, "Retry failed requests",
+        group(self, 152, 390, 484, 80, "Retries")
+        rb = check(self, 158, 422, "Retry failed requests",
                    on=bool(inet.get("RetryEnabled", True)))
         rb.toggled.connect(
             lambda on: cfg_set("Internet", "RetryEnabled", bool(on)))
-        label(self, 158, 410, "Max retries:")
-        retries = combo(self, 280, 400, 70,
+        label(self, 158, 438, "Max retries:")
+        retries = combo(self, 280, 428, 70,
                         str(int(inet.get("MaxRetries", 2))),
                         values=[str(i) for i in range(0, 11)])
         retries.activated.connect(
             lambda i: cfg_set("Internet", "MaxRetries",
                               int(retries.itemText(i))))
-        label(self, 380, 410, "Delay, sec:")
-        delays = combo(self, 500, 400, 80,
+        label(self, 380, 438, "Delay, sec:")
+        delays = combo(self, 500, 428, 80,
                        str(int(inet.get("RetryDelayMs", 1000)) // 1000),
                        values=["1", "2", "3", "5", "10", "30", "60"])
         delays.activated.connect(

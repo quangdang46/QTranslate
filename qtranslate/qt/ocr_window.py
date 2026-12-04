@@ -12,8 +12,9 @@ has: OCR language opens the options flow that owns
 ``OcrLanguage``/``Ocr/OcrLanguage``, Translate puts the text through the
 engine the main window uses, Copy image/text and Save image move the
 grab or the text the way the overlay's S/C keys already do, and Close
-closes. Select all / Clear selection / Edit image work on the pane's
-own text.
+closes. Select all / Clear selection work on the pane's own (editable)
+text; Edit image opens a crop editor over the grab and re-runs OCR on
+the cropped region.
 """
 from __future__ import annotations
 
@@ -33,7 +34,10 @@ class OcrResultWindow(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         self.out = QTextEdit(self)
-        self.out.setReadOnly(True)
+        # Upstream OcrWorkspaceStore.isEdited: the recognised text is
+        # editable -- the user fixes OCR mistakes before Translate,
+        # and every consumer reads the pane's CURRENT text.
+        self.out.setReadOnly(False)
         lay.addWidget(self.out)
 
     def set_text(self, text: str):
@@ -42,21 +46,23 @@ class OcrResultWindow(QWidget):
     # --------------------------------------------------------- menu 10
     def menu(self):
         from .context_menus import build as build_menu
-        return build_menu(self, self.app, "ocr", 10, [
-            (110, "OCR language", self._pick_language),
-            (120, "Translate", self._translate),
-            (130, "Copy image", self._copy_image),
-            (140, "Copy text", self._copy_text),
-            (150, "Save image", self._save_image),
-            # Native edits the grabbed IMAGE in its OCR editor; the port
-            # has no editor, so the item is drawn disabled -- visible in
-            # the menu, honestly not faked.
-            (160, "Edit image", None),
-            (170, "Select all", self.out.selectAll),
-            (180, "Clear selection",
-             lambda: self.out.textCursor().clearSelection()),
-            (190, "Close", self.close),
-        ])
+        return build_menu(
+            self, self.app, "ocr", 10, [
+                (110, "OCR language", self._pick_language),
+                (120, "Translate", self._translate),
+                (130, "Copy image", self._copy_image),
+                (140, "Copy text", self._copy_text),
+                (150, "Save image", self._save_image),
+                (160, "Edit image", self._edit_image),
+                (170, "Select all", self.out.selectAll),
+                (180, "Clear selection",
+                 lambda: self.out.textCursor().clearSelection()),
+                (190, "Close", self.close),
+            ],
+            # Edit image needs a grab to crop; without one the item is
+            # disabled rather than a dead menu entry.
+            enabled=lambda item_id, fn: (
+                item_id != 160 or self._image is not None))
 
     def contextMenuEvent(self, event):          # noqa: N802 (Qt name)
         self.menu().exec(event.globalPos())
@@ -125,6 +131,27 @@ class OcrResultWindow(QWidget):
                 self.app._translate(
                     self.out.toPlainText()[:2000]).text,
                 origin="ocr")
+        except Exception:
+            pass
+
+    def _edit_image(self):
+        """Menu 10 "Edit image": crop the grab, then re-OCR the crop.
+
+        The .tmp OCR workspace has no image editor either -- the port's
+        editor is a crop-then-re-recognise loop, which is what the
+        native menu item is for in practice (fix a bad grab without
+        re-picking the region).
+        """
+        if self._image is None:
+            return
+        try:
+            from .ocr_crop import CropDialog
+            dlg = CropDialog(self, self._image, self)
+            if dlg.exec() != CropDialog.Accepted:
+                return
+            data = dlg.crop_png()
+            if data:
+                self.app.ocr_bytes(data)
         except Exception:
             pass
 

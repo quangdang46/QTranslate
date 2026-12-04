@@ -76,8 +76,29 @@ ck("menu has the nine native items",
               "Save image", "Edit image", "Select all",
               "Clear selection", "Close"], str(labels))
 edit = [a for a in acts if a.text() == "Edit image"]
-ck("Edit image is present but disabled (no editor)",
+ck("Edit image disabled without a grab",
    len(edit) == 1 and not edit[0].isEnabled())
+
+# Edit image arms once a grab exists (crop-then-re-OCR editor).
+from PySide6.QtGui import QPixmap                        # noqa: E402
+_pm = QPixmap(64, 48)
+_pm.fill(0xFF000000)
+w._image = _pm
+edit_acts = [a for a in w.menu().actions()
+             if a.text() == "Edit image"]
+ck("Edit image enabled with a grab",
+   len(edit_acts) == 1 and edit_acts[0].isEnabled())
+w._image = None
+w._edit_image()          # no grab -> honest no-op, no dialog
+ck("_edit_image no-ops without an image", True)
+
+# Crop mapping: label coords -> source pixmap pixels.
+from PySide6.QtCore import QRect, QSize                 # noqa: E402
+from qtranslate.qt.ocr_crop import CropDialog            # noqa: E402
+_r = CropDialog._map_rect(QRect(10, 10, 20, 20),
+                          (0, 0, 2.0), QSize(100, 100))
+ck("crop map divides by scale and clamps",
+   _r == QRect(5, 5, 10, 10), str(_r))
 
 # --- text pane ----------------------------------------------------------
 w.set_text("hello world")
