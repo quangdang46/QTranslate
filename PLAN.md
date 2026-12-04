@@ -723,11 +723,15 @@ Both failures are **environment-dependent, not port bugs**:
 - `ui_match.py :: babylon-error-path` — the live leg only runs when a native
   install exists (`HAVE_NATIVE`); now it does, and
   `engine.translate("babylon", ...)` returned
-  `no provider answered (transient-network): babylon` — i.e. the reliability
-  fallback did **not** rescue babylon on this network. **Open question:** is
-  babylon's cert-dead failure classified `transient-network` in a way that
-  skips fallback? Worth a look — on machines without native install this leg
-  never runs, so it may have been silently broken.
+  `no provider answered (transient-network): babylon` — reproduced directly.
+  **Root cause found:** `reliability.Budget.total_budget = 10.0`s is shared
+  across the WHOLE fallback route; babylon's dead endpoint burns the entire
+  budget on its own timeout, so `budget.expired()` stops the loop before any
+  fallback provider (google, microsoft, …) is tried. One dead/slow provider
+  starves the entire chain — a port-side design defect vs upstream's
+  per-provider `withTimeoutOrNull`. **Fix candidate:** per-provider attempt
+  slice of the budget, or guarantee ≥1 fallback attempt after the requested
+  provider fails. Tracked as new gap — add to Part C/D if confirmed desired.
 
 ### E.4 Real Win32 clipboard — `tests/verify_win_clipboard.py` → **17/17 PASS**
 
