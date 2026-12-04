@@ -26,20 +26,77 @@ WM_COMMAND = 0x111
 MULTI_FLAG = "allow-multiple-instances"
 
 
+def _window_is_this_app(hwnd) -> bool:
+    """True when ``hwnd``'s owning process is this app's own runtime.
+
+    The caption fallback in ``_default_find`` matches ANY top-level window
+    titled "QTranslate" -- including the *native* Swing install
+    (``C:\\Program Files (x86)\\QTranslate\\QTranslate.exe``), which carries
+    the same title. Without this check the port refused to start whenever
+    the native app was running (found live 2026-12-04: launch printed
+    "another QTranslate instance is already running" with only the native
+    exe up). Own runtime = the same executable image (frozen bundle) or a
+    python interpreter (script mode, any venv). A foreign ``QTranslate.exe``
+    is not us.
+    """
+    try:
+        import ctypes
+        import os
+        u = ctypes.windll.user32
+        k = ctypes.windll.kernel32
+        pid = ctypes.c_ulong(0)
+        u.GetWindowThreadProcessId.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        u.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        if not u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+            return True  # cannot prove foreign -> keep old behaviour
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int,
+                                  ctypes.c_ulong]
+        h = k.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return True
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_ulong(len(buf))
+            k.QueryFullProcessImageNameW.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong,
+                ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+            k.QueryFullProcessImageNameW.restype = ctypes.c_int
+            if not k.QueryFullProcessImageNameW(h, 0, buf,
+                                                ctypes.byref(size)):
+                return True
+            owner = os.path.normcase(os.path.normpath(buf.value))
+        finally:
+            k.CloseHandle.argtypes = [ctypes.c_void_p]
+            k.CloseHandle(h)
+        me = os.path.normcase(os.path.normpath(sys.executable or ""))
+        base = os.path.basename(owner)
+        return owner == me or base.startswith("python")
+    except Exception:
+        return True
+
+
 def _default_find():
     try:
         from ctypes import windll as _wd
         hwnd = _wd.user32.FindWindowW(WINDOW_CLASS, None)
-        if hwnd:
-            return int(hwnd)
-        # The Qt port's window is a QWidget: its Win32 class is Qt's
-        # own ("Qt6QWindowIcon" etc.), never WINDOW_CLASS, so the
-        # native lookup alone can NEVER find it -- single-instance
-        # silently allowed every second copy (found live 2026-11-08).
-        # The caption is "QTranslate" in every shipped locale pack,
-        # so the title is the honest fallback handle.
-        hwnd = _wd.user32.FindWindowW(None, "QTranslate")
-        return int(hwnd or 0)
+        if not hwnd:
+            # The Qt port's window is a QWidget: its Win32 class is Qt's
+            # own ("Qt6QWindowIcon" etc.), never WINDOW_CLASS, so the
+            # native lookup alone can NEVER find it -- single-instance
+            # silently allowed every second copy (found live 2026-11-08).
+            # The caption is "QTranslate" in every shipped locale pack,
+            # so the title is the honest fallback handle.
+            hwnd = _wd.user32.FindWindowW(None, "QTranslate")
+        hwnd = int(hwnd or 0)
+        # EITHER lookup can hit the *native* Swing install: it registers
+        # WINDOW_CLASS itself and its main window carries the "QTranslate"
+        # caption. Only a window owned by this app's own runtime counts
+        # (see _window_is_this_app; found live 2026-12-04).
+        if hwnd and not _window_is_this_app(hwnd):
+            return 0
+        return hwnd
     except Exception:
         return 0
 

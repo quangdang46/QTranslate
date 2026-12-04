@@ -587,6 +587,16 @@ def start(on_select, on_click=None, own_window: bool = True):
                 pass
         return u.CallNextHookEx(None, ncode, wparam, lparam)
 
+    # CallNextHookEx/UnhookWindowsHookEx take pointer-sized args on Win64;
+    # undeclared they default to c_int and every hook event raises
+    # OverflowError inside the callback (seen live 2026-12-04: thousands of
+    # "Exception ignored ... int too long to convert" per session).
+    u.CallNextHookEx.restype = ctypes.c_ssize_t
+    u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                 wt.WPARAM, wt.LPARAM]
+    u.UnhookWindowsHookEx.restype = wt.BOOL
+    u.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+
     proc = HOOKPROC(_proc)
     # GetModuleHandleW's HMODULE is pointer-sized; ctypes' default c_int
     # return TRUNCATES it to a signed 32-bit int, and the hook install

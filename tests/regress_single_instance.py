@@ -64,6 +64,18 @@ ck("find raising -> start up",
    SI.ensure_single([], find_window=lambda: 1 / 0,
                     activate=_act) is False)
 
+# --- foreign "QTranslate" windows (the native Swing install) are NOT
+#     our instance: _default_find must consult _window_is_this_app, and
+#     the helper must always answer a bool, never raise ---------------
+ck("_window_is_this_app exists and is callable",
+   callable(getattr(SI, "_window_is_this_app", None)))
+try:
+    _own = SI._window_is_this_app(0)
+except Exception as _e:  # pragma: no cover - defensive
+    _own = _e
+ck("_window_is_this_app(0) answers a bool (unprovable -> True)",
+   _own is True or _own is False, repr(_own))
+
 if fails:
     print("FAIL %d" % len(fails))
     for f in fails:
