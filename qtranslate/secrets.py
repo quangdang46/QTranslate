@@ -125,25 +125,38 @@ def delete(key, path=None):
 
 
 def migrate_options(cfg, path=None):
-    """Move a plaintext ``Proxy.Password`` out of a loaded Options dict.
+    """Move plaintext secrets out of a loaded Options dict.
 
-    Returns True when the dict was changed (the caller should persist it
-    so the plaintext leaves the file). The value lands under upstream's
-    own secret key, ``network.proxy.password``. An absent or empty
-    password changes nothing -- empty strings carry no secret and the
-    key itself is dropped by ``config.DEFAULT_PROXY`` going forward.
+    ``Proxy.Password`` lands under upstream's own secret key,
+    ``network.proxy.password``; ``General.AiApiKey`` (the AI plugin's
+    default-profile key, upstream secret key ``apiKey``) lands under
+    ``ai.apiKey``. Returns True when the dict was changed (the caller
+    should persist it so the plaintext leaves the file). An absent or
+    empty value changes nothing for that key -- empty strings carry no
+    secret.
     """
     try:
+        changed = False
         px = (cfg or {}).get("Proxy")
-        if not isinstance(px, dict) or "Password" not in px:
-            return False
-        pw = px["Password"]
-        # Store BEFORE popping: if the secrets write fails, the config
-        # keeps its plaintext so nothing is silently lost -- the next
-        # load simply retries the migration.
-        if pw:
-            set(PROXY_PASSWORD_KEY, str(pw), path=path)
-        del px["Password"]
-        return True
+        if isinstance(px, dict) and "Password" in px:
+            pw = px["Password"]
+            # Store BEFORE popping: if the secrets write fails, the
+            # config keeps its plaintext so nothing is silently lost --
+            # the next load simply retries the migration.
+            if pw:
+                set(PROXY_PASSWORD_KEY, str(pw), path=path)
+            del px["Password"]
+            changed = True
+        # General.AiApiKey is the AI plugin's default-profile key; upstream
+        # keeps it in the SecretStore under "apiKey" (AIPlugin.KEY_API_KEY),
+        # never in settings. Same move, under the port's "ai." prefix.
+        gen = (cfg or {}).get("General")
+        if isinstance(gen, dict) and "AiApiKey" in gen:
+            key = gen["AiApiKey"]
+            if key:
+                set("ai.apiKey", str(key), path=path)
+            del gen["AiApiKey"]
+            changed = True
+        return changed
     except Exception:
         return False

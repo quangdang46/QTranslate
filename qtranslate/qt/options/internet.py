@@ -109,12 +109,57 @@ class InternetPage(OptionsBase):
         # The scheme label sits where native's combo is; it is display
         # only because the port's proxy is HTTP/HTTPS through requests.
 
-        # AI Translate (.tmp ai-services plugin): an OpenAI-compatible
-        # chat endpoint. Keys live in General.Ai* -- the same section
-        # qtranslate.services.ai_translate._settings() reads. Local
-        # endpoints (localhost/RFC1918) need no key.
+        # AI Translate (.tmp ai-services plugin, AI Plugin 2.0): the
+        # Default profile; per-capability overrides live under
+        # ``Ai<Cap>*`` General keys resolved by
+        # services/ai_translate._settings(capability). Keys live in the
+        # SecretStore (port: secrets.json ``ai.*``), never Options.json.
+        # Every non-key write is checked against ALL profiles first
+        # (AIPlugin.validateSettings) -- an invalid edit reverts the
+        # field instead of persisting a partial state.
         gen = cfg_section("General")
         group(self, 152, 205, 484, 145, "AI Translate")
+        try:
+            from qtranslate import config as _Cfg
+            from qtranslate import secrets as _Sec
+            _ai_sp = _Sec.path_for(_Cfg.DEFAULT_PATH)
+            _ai_key = str(_Sec.get("ai.apiKey", "", path=_ai_sp) or "")
+        except Exception:
+            _ai_sp, _ai_key = None, str(gen.get("AiApiKey", ""))
+
+        def _ai_commit(w, key):
+            text = w.text()
+            if key == "AiApiKey":
+                # Upstream putSecret: blank removes, else stores trimmed.
+                try:
+                    from qtranslate import secrets as _Sec
+                    if _ai_sp is not None:
+                        if text.strip():
+                            _Sec.set("ai.apiKey", text.strip(),
+                                     path=_ai_sp)
+                        else:
+                            _Sec.delete("ai.apiKey", path=_ai_sp)
+                    else:
+                        cfg_set("General", key, text)
+                except Exception:
+                    pass
+                return
+            try:
+                from qtranslate import config as _C
+                from qtranslate.services import ai_translate as _AI
+                cfg = _C.load() or {}
+                cfg.setdefault("General", {})[key] = text
+                err = _AI.validate_settings(cfg)
+                if err:
+                    old = ((cfg_load().get("General", {}) or {})
+                           .get(key, ""))
+                    w.setText(str(old))
+                    w.setToolTip(err)
+                    return
+                _C.save(cfg)
+            except Exception:
+                cfg_set("General", key, text)
+
         for cy, t, key, default in [
                 (225, "Base URL:", "AiBaseUrl",
                  "https://openrouter.ai/api/v1"),
@@ -123,10 +168,17 @@ class InternetPage(OptionsBase):
                 (297, "Temperature:", "AiTemperature", "0.3"),
                 (321, "Max tokens:", "AiMaxTokens", "4096")]:
             label(self, 158, cy, t)
-            f = field(self, 300, cy - 10, 325, 20,
-                      str(gen.get(key, default)))
+            initial = (_ai_key if key == "AiApiKey"
+                       else str(gen.get(key, default)))
+            f = field(self, 300, cy - 10, 325, 20, initial)
+            if key == "AiApiKey":
+                try:
+                    from PySide6.QtWidgets import QLineEdit
+                    f.setEchoMode(QLineEdit.Password)
+                except Exception:
+                    pass
             f.editingFinished.connect(
-                lambda w=f, k=key: cfg_set("General", k, w.text()))
+                lambda w=f, k=key: _ai_commit(w, k))
 
         # .tmp NetworkPanel retry rows (NetworkConfig): shared policy
         # for every provider -- 429 retries any method, 5xx only

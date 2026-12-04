@@ -6,14 +6,18 @@ OpenAI-compatible ``/chat/completions`` endpoint works: OpenRouter
 (default), OpenAI, Mistral, Gemini's OpenAI-compat path, local Ollama
 / LM Studio.
 
-Settings live in Options.json ``General`` (no plugin-settings UI yet):
-
-- ``AiBaseUrl``        default ``https://openrouter.ai/api/v1``
-- ``AiApiKey``         bearer token; blank OK for local endpoints
-- ``AiModel``          default ``openrouter/free``
-- ``AiTemperature``    default 0.3
-- ``AiMaxTokens``      default 4096
-- ``AiCustomHeaders``  JSON object merged into every request
+Settings live in Options.json ``General`` (AI Plugin 2.0 layout, port
+of ``AISettings.kt``): a **Default profile** (``AiPreset``,
+``AiBaseUrl``, ``AiApiKey``, ``AiModel``, ``AiTemperature``,
+``AiMaxTokens``, ``AiCustomHeaders``) plus one override block per
+capability (``Ai<Cap>UseDefault`` / ``Preset`` / ``BaseUrl`` / ``Model``
+/ ``CustomHeaders`` / ``Temperature`` / ``MaxTokens``). A capability
+whose ``UseDefault`` is on -- the default -- resolves to the Default
+profile outright; off, blank string fields and the negative-temperature
+/ sub-1-maxTokens sentinels inherit the Default value field-wise
+(``AISettings.profileFor``). API keys live in ``secrets.json`` under
+``ai.*`` like upstream's SecretStore; ``AiApiKey`` in Options.json is
+the legacy fallback read.
 
 AUTO source uses the Kotlin two-step: one chat call that must return
 ``{"translation": ..., "detected_language": ...}``.
@@ -50,23 +54,125 @@ _LANG_NAMES = {
 }
 
 
-def _settings():
+# AiCapability order from AiProfiles.kt / AIPlugin.validateSettings.
+_CAPS = ("translation", "rewrite", "summarization", "spellCheck",
+         "dictionary", "vision")
+_CAP_LABELS = {"translation": "Translation", "rewrite": "Rewrite",
+               "summarization": "Summarization",
+               "spellCheck": "Spell Check", "dictionary": "Dictionary",
+               "vision": "Vision"}
+
+# AiProviderPresets.PRESETS: preset id -> default base URL ("custom"
+# has none, unknown ids resolve to "" like upstream's `?: ""`).
+_PRESETS = {"openrouter": DEFAULT_BASE_URL,
+            "openai": "https://api.openai.com/v1",
+            "local": "http://localhost:11434/v1",
+            "custom": ""}
+
+
+def _cap_key(capability):
+    """``spellCheck`` -> ``AiSpellCheck`` (the General-key prefix)."""
+    return "Ai" + capability[:1].upper() + capability[1:]
+
+
+def _secret(key):
+    """One ``ai.<key>`` entry from secrets.json (upstream SecretStore),
+    resolved beside the active Options.json like config.load's own
+    secrets migration."""
+    try:
+        from qtranslate import config as _C
+        from qtranslate import secrets as _S
+        return str(_S.get("ai." + key, "",
+                          path=_S.path_for(_C.DEFAULT_PATH)) or "")
+    except Exception:
+        return ""
+
+
+def _use_default(g, capability):
+    """``<Cap>UseDefault`` -- absent means on, like the Kotlin default."""
+    v = g.get(_cap_key(capability) + "UseDefault")
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return v.strip().lower() not in ("", "0", "false", "no", "off")
+    return bool(v)
+
+
+def _default_profile(g):
+    """Port of AISettings.defaultProfile: stored Default fields, with a
+    blank base URL falling back to the preset's default address."""
+    preset = g.get("AiPreset")
+    preset = "openrouter" if preset is None else str(preset)
+    base = str(g.get("AiBaseUrl") or "").strip()
+    if not base:
+        base = _PRESETS.get(preset, "")
+    return {
+        "preset": preset,
+        "base_url": base,
+        "api_key": (_secret("apiKey")
+                    or str(g.get("AiApiKey") or "").strip()),
+        "model": str(g.get("AiModel") or "").strip() or DEFAULT_MODEL,
+        # Verbatim like upstream: absent -> the default JSON, a stored
+        # blank means "no extra headers" (buildHeaders isNotBlank).
+        "custom_headers": (DEFAULT_CUSTOM_HEADERS
+                           if g.get("AiCustomHeaders") is None
+                           else str(g.get("AiCustomHeaders"))),
+        "temperature": _float(g.get("AiTemperature"),
+                              DEFAULT_TEMPERATURE),
+        "max_tokens": _int(g.get("AiMaxTokens"), DEFAULT_MAX_TOKENS),
+    }
+
+
+def _inherit_str(raw, default):
+    """Kotlin ``ifBlank`` for string overrides: blank/whitespace (or
+    absent) inherits ``default``, otherwise the value verbatim."""
+    v = "" if raw is None else str(raw)
+    return v if v.strip() else default
+
+
+def _profile_for(capability, g, d):
+    """Port of AISettings.profileFor: ``useDefault`` returns the Default
+    profile; otherwise each field inherits blank/-1 field-wise. A blank
+    override key resolves to no key on a local endpoint, else the
+    Default key -- it cannot erase the Default key for a hosted one."""
+    if _use_default(g, capability):
+        return d
+    ck = _cap_key(capability)
+    # ifBlank semantics: whitespace-only inherits, otherwise verbatim.
+    cap_preset = str(g.get(ck + "Preset") or "")
+    preset = cap_preset if cap_preset.strip() else d["preset"]
+    base = str(g.get(ck + "BaseUrl") or "").strip() or d["base_url"]
+    if not base:
+        base = _PRESETS.get(preset, "")
+    cap_key = _secret(capability + "ApiKey").strip()
+    api_key = cap_key or ("" if _is_local_endpoint(base)
+                          else d["api_key"])
+    temp = _float(g.get(ck + "Temperature"), -1.0)
+    tokens = _int(g.get(ck + "MaxTokens"), -1)
+    return {
+        "preset": preset,
+        "base_url": base,
+        "api_key": api_key,
+        "model": str(g.get(ck + "Model") or "").strip() or d["model"],
+        # ifBlank inherit: whitespace-only falls back to the Default.
+        "custom_headers": _inherit_str(g.get(ck + "CustomHeaders"),
+                                       d["custom_headers"]),
+        "temperature": d["temperature"] if temp < 0 else temp,
+        "max_tokens": d["max_tokens"] if tokens < 1 else tokens,
+    }
+
+
+def _settings(capability=None):
+    """The resolved profile for ``capability`` (None = Default)."""
     try:
         from qtranslate import config
         g = (config.load() or {}).get("General", {}) or {}
     except Exception:
         g = {}
-    return {
-        "base_url": (g.get("AiBaseUrl") or "").strip()
-        or DEFAULT_BASE_URL,
-        "api_key": (g.get("AiApiKey") or "").strip(),
-        "model": (g.get("AiModel") or "").strip() or DEFAULT_MODEL,
-        "temperature": _float(g.get("AiTemperature"),
-                               DEFAULT_TEMPERATURE),
-        "max_tokens": _int(g.get("AiMaxTokens"), DEFAULT_MAX_TOKENS),
-        "custom_headers": (g.get("AiCustomHeaders")
-                           or DEFAULT_CUSTOM_HEADERS),
-    }
+    d = _default_profile(g)
+    if not capability:
+        return d
+    return _profile_for(capability, g, d)
 
 
 def _float(v, d):
@@ -107,8 +213,9 @@ def _is_local_endpoint(base_url):
 def _missing_key_error(s):
     if not s["api_key"] and not _is_local_endpoint(s["base_url"]):
         raise RuntimeError(
-            "No API key set for %s. Add one in Options.json "
-            "General.AiApiKey, or point AiBaseUrl at a local server "
+            "No API key set for %s. Add one in Options -> Internet -> "
+            "AI Translate (stored in secrets.json like upstream's "
+            "SecretStore), or point the endpoint at a local server "
             "such as Ollama, which needs no key."
             % s["base_url"])
 
@@ -127,23 +234,68 @@ def _app_code(value):
     return value
 
 
+def _norm_base(base_url):
+    """Port of AiEndpoints.normalizedBaseUrl: trim, strip trailing
+    slashes and a trailing ``/chat/completions`` segment until stable,
+    so the endpoint never doubles the path."""
+    candidate = (base_url or "").strip()
+    if not candidate:
+        return ""
+    changed = True
+    while changed:
+        changed = False
+        t = candidate.rstrip("/")
+        if t != candidate:
+            candidate = t
+            changed = True
+        if candidate.lower().endswith("/chat/completions"):
+            candidate = candidate[:-len("/chat/completions")]
+            changed = True
+    return candidate.rstrip("/")
+
+
+def _chat_url(base_url):
+    """Port of AiEndpoints.chatCompletionsUrl."""
+    return _norm_base(base_url) + "/chat/completions"
+
+
+def _extra_headers(raw):
+    """Port of the customHeaders merge precondition: blank or a JSON
+    object whose values are all strings, else no extras at all
+    (kotlinx ``Map<String,String>`` decode fails wholesale)."""
+    if not str(raw or "").strip():
+        return {}
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return {}
+    if not isinstance(obj, dict):
+        return {}
+    if not all(isinstance(v, str) for v in obj.values()):
+        return {}
+    return {str(k): v for k, v in obj.items()}
+
+
+def _request_headers(s):
+    """Port of AIServiceClient.buildHeaders: Bearer only when the key
+    is non-blank, Content-Type always, custom headers merged except
+    Authorization/Content-Type (skipped case-insensitively)."""
+    headers = {"Content-Type": "application/json"}
+    if s["api_key"]:
+        headers["Authorization"] = "Bearer " + s["api_key"]
+    for k, v in _extra_headers(s["custom_headers"]).items():
+        if k.lower() in ("authorization", "content-type"):
+            continue
+        headers[k] = v
+    return headers
+
+
 def _complete(system, user_content, s=None):
     """Port of AIServiceClient.complete."""
     s = s or _settings()
     _missing_key_error(s)
-    endpoint = s["base_url"].rstrip("/") + "/chat/completions"
-    headers = {"Content-Type": "application/json",
-               "Accept": "application/json"}
-    if s["api_key"]:
-        headers["Authorization"] = "Bearer " + s["api_key"]
-    if s["custom_headers"] and s["custom_headers"].strip():
-        try:
-            extra = json.loads(s["custom_headers"])
-            if isinstance(extra, dict):
-                headers.update({str(k): str(v)
-                                for k, v in extra.items()})
-        except Exception:
-            pass
+    endpoint = _chat_url(s["base_url"])
+    headers = _request_headers(s)
     body = json.dumps({
         "model": s["model"],
         "messages": [
@@ -152,8 +304,6 @@ def _complete(system, user_content, s=None):
         ],
         "temperature": s["temperature"],
         "max_completion_tokens": s["max_tokens"],
-        # OpenRouter prefers max_tokens on some models; send both like
-        # tolerant clients do? Kotlin sends only maxCompletionTokens.
     }).encode("utf-8")
     req = urllib.request.Request(endpoint, data=body, headers=headers,
                                  method="POST")
@@ -193,8 +343,8 @@ def _parse_auto(raw):
 
 
 def translate(text, sl="auto", tl="en") -> str:
-    """Port of AITranslatorService.translate."""
-    s = _settings()
+    """Port of AITranslatorService.translate (TRANSLATION profile)."""
+    s = _settings("translation")
     sl_code = _app_code(sl)
     tl_code = _app_code(tl)
     if tl_code in ("", None, -1):
@@ -243,19 +393,8 @@ def _complete_with_image(system, user_text, image_bytes, s=None):
     import base64
     s = s or _settings()
     _missing_key_error(s)
-    endpoint = s["base_url"].rstrip("/") + "/chat/completions"
-    headers = {"Content-Type": "application/json",
-               "Accept": "application/json"}
-    if s["api_key"]:
-        headers["Authorization"] = "Bearer " + s["api_key"]
-    if s["custom_headers"] and s["custom_headers"].strip():
-        try:
-            extra = json.loads(s["custom_headers"])
-            if isinstance(extra, dict):
-                headers.update({str(k): str(v)
-                                for k, v in extra.items()})
-        except Exception:
-            pass
+    endpoint = _chat_url(s["base_url"])
+    headers = _request_headers(s)
     fmt = _image_format(image_bytes)
     mime = "image/" + fmt
     data_uri = "data:%s;base64,%s" % (
@@ -291,31 +430,62 @@ def _image_format(image_bytes):
     return "png"
 
 
+# AIServiceClient.mapError code sets: error.code matches first, then
+# the message keywords, in upstream's order.
+_AUTH_CODES = {"invalid_api_key", "invalid_request_error", "401", "403"}
+_RATE_LIMIT_CODES = {"rate_limit_exceeded", "429"}
+_UNAVAILABLE_CODES = {"service_unavailable", "server_error", "503",
+                      "529"}
+
+
 def _chat_content(raw):
     """Shared tail of _complete/_complete_with_image: parse the
     chat-completions envelope, surface provider errors, return the
-    first choice's text."""
+    first choice's text. Port of AIServiceClient.extractContent +
+    mapError: ``finish_reason == "length"`` is a distinct truncation
+    error, never a partial answer."""
     try:
         obj = json.loads(raw)
     except Exception:
         raise RuntimeError("AI service returned a non-JSON response.")
     err = obj.get("error")
     if err:
-        msg = err.get("message") if isinstance(err, dict) else str(err)
+        if isinstance(err, dict):
+            msg = err.get("message")
+            code = str(err.get("code") or "")
+        else:
+            msg, code = str(err), ""
         low = (msg or "").lower()
-        if any(t in low for t in ("api key", "invalid key",
-                                  "unauthorized", "authentication")):
+        if code in _AUTH_CODES or any(
+                t in low for t in ("api key", "invalid key",
+                                   "unauthorized", "authentication")):
             raise RuntimeError("AI service authentication failed: %s"
                                % msg)
-        if any(t in low for t in ("rate limit", "quota",
-                                  "too many requests")):
+        if code in _RATE_LIMIT_CODES or any(
+                t in low for t in ("rate limit", "quota",
+                                   "too many requests")):
             raise RuntimeError("AI service rate limit: %s" % msg)
+        if code in _UNAVAILABLE_CODES or any(
+                t in low for t in ("unavailable", "overloaded",
+                                   "capacity")):
+            raise RuntimeError("AI service unavailable: %s" % msg)
+        if any(t in low for t in ("invalid request", "bad request",
+                                  "does not support")):
+            raise RuntimeError("AI service rejected the request: %s"
+                               % msg)
         raise RuntimeError("AI service error: %s" % (msg or "unknown"))
     choices = obj.get("choices") or []
     if not choices:
         raise RuntimeError(
             "AI service returned an empty response (no choices).")
-    content = ((choices[0].get("message") or {}).get("content")) or ""
+    choice = choices[0] if isinstance(choices[0], dict) else {}
+    if str(choice.get("finish_reason") or "") == "length":
+        raise RuntimeError(
+            "AI output was truncated because it reached the max token "
+            "limit. Increase Max Tokens for this profile and retry.")
+    msg = choice.get("message")
+    content = ((msg if isinstance(msg, dict) else {}).get("content")
+               or "")
     if isinstance(content, list):
         content = "".join(str(p.get("text", ""))
                           for p in content if isinstance(p, dict))
@@ -400,7 +570,8 @@ def vision_ocr(image_bytes, lang="eng"):
         "- If the image contains text in multiple languages, set "
         "detected_language to the dominant one." % hint)
     raw = _complete_with_image(system, "Extract all text from this "
-                               "image.", image_bytes)
+                               "image.", image_bytes,
+                               s=_settings("vision"))
     obj = _json_from_model(raw)
     return {"text": str(obj.get("text") or ""),
             "detected_language": obj.get("detected_language")}
@@ -447,7 +618,7 @@ def spell_check(text, lang=""):
         "IMPORTANT: 'start_index' and 'end_index' must reference the "
         "character offsets in the ORIGINAL input string."
         % lang_instruction)
-    raw = _complete(system, text or "")
+    raw = _complete(system, text or "", _settings("spellCheck"))
     obj = _json_from_model(raw)
     n = len(text)
     corrections = []
@@ -513,7 +684,7 @@ def dict_lookup(word, lang="", target=""):
         "{\"entries\": []}.\n"
         "- Do NOT include antonyms, translations, or any fields not in "
         "the schema." % (language_name, language_name))
-    raw = _complete(system, word or "")
+    raw = _complete(system, word or "", _settings("dictionary"))
     obj = _json_from_model(raw)
     return _dict_entries_html(obj.get("entries") or [])
 
@@ -581,7 +752,8 @@ def summarize(text, length="MEDIUM"):
         "summary\").\n\n"
         "The user's text to be summarized starts after the '---' "
         "delimiter below.\n---" % instruction)
-    return _complete(system, text or "").strip().strip('"')
+    return _complete(system, text or "",
+                     _settings("summarization")).strip().strip('"')
 
 
 def rewrite(text, style="FORMAL"):
@@ -612,4 +784,142 @@ def rewrite(text, style="FORMAL"):
         "breaks.\n\n"
         "The text to rewrite begins after the '---' delimiter "
         "below.\n---" % instruction)
-    return _complete(system, text or "").strip().strip('"')
+    return _complete(system, text or "",
+                     _settings("rewrite")).strip().strip('"')
+
+
+# ---------------------------------------------------------------------
+# Settings validation (AIPlugin.validateSettings / validateAllDistinct-
+# Profiles) and the identityKey dedup from AiProfiles.kt.
+# ---------------------------------------------------------------------
+
+_MISSING = object()
+
+
+def _raw(g, key, default):
+    """Stored value, or the Kotlin field default when the key is absent
+    -- a present-but-blank value stays blank so validation can reject
+    it, exactly like upstream's loaded-then-checked fields."""
+    v = g.get(key, _MISSING)
+    return default if v is _MISSING else v
+
+
+def _headers_valid(headers):
+    """Port of isCustomHeadersValid: blank, or a JSON object whose
+    values are all strings."""
+    if not str(headers or "").strip():
+        return True
+    try:
+        obj = json.loads(headers)
+    except Exception:
+        return False
+    return isinstance(obj, dict) and all(
+        isinstance(v, str) for v in obj.values())
+
+
+def _load_general(cfg=None):
+    if cfg is not None:
+        return (cfg or {}).get("General", {}) or {}
+    try:
+        from qtranslate import config
+        return (config.load() or {}).get("General", {}) or {}
+    except Exception:
+        return {}
+
+
+def _profile_error(label, p):
+    """One resolved profile's validateSettings checks, in upstream
+    order; the error string or None."""
+    if not str(p["base_url"] or "").strip():
+        return "%s Base URL must not be empty." % label
+    if not str(p["model"] or "").strip():
+        return "%s Model name must not be empty." % label
+    t = p["temperature"]
+    if not (0.0 <= t <= 2.0):
+        return ("%s Temperature must be between 0.0 and 2.0."
+                % label)
+    if p["max_tokens"] < 1:
+        return "%s Max Tokens must be at least 1." % label
+    if not _headers_valid(p["custom_headers"]):
+        return ("%s Custom Headers must be a JSON object with string "
+                "values." % label)
+    return None
+
+
+def validate_settings(cfg=None):
+    """Port of AIPlugin.validateSettings: the first validation error
+    across the Default profile and every non-default capability
+    profile, or None. ``cfg`` is an Options.json-shaped dict (defaults
+    to the live config) so callers can validate a candidate before
+    writing it -- upstream validates ALL profiles before persisting
+    ANY change."""
+    g = _load_general(cfg)
+    d = _default_profile(g)
+    # Default-profile checks run on the raw stored fields (absent key =
+    # the Kotlin default), like upstream's settings.* reads.
+    base = str(_raw(g, "AiBaseUrl", DEFAULT_BASE_URL) or "").strip()
+    if not base:
+        return "Base URL must not be empty."
+    model = str(_raw(g, "AiModel", DEFAULT_MODEL) or "").strip()
+    if not model:
+        return "Model name must not be empty."
+    t = _float(_raw(g, "AiTemperature", DEFAULT_TEMPERATURE),
+               DEFAULT_TEMPERATURE)
+    if not (0.0 <= t <= 2.0):
+        return "Temperature must be between 0.0 and 2.0."
+    if _int(_raw(g, "AiMaxTokens", DEFAULT_MAX_TOKENS),
+            DEFAULT_MAX_TOKENS) < 1:
+        return "Max Tokens must be at least 1."
+    for cap in _CAPS:
+        if _use_default(g, cap):
+            continue
+        err = _profile_error(_CAP_LABELS[cap],
+                             _profile_for(cap, g, d))
+        if err:
+            return err
+    return None
+
+
+def _normalized_headers(headers):
+    """Port of normalizedHeaders: sorted ``key=value`` pairs joined by
+    ``;`` for the identity key; blank -> "", malformed -> trimmed raw."""
+    raw = str(headers or "")
+    if not raw.strip():
+        return ""
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return raw.strip()
+    if not isinstance(obj, dict):
+        return raw.strip()
+    return ";".join("%s=%s" % (k, obj[k]) for k in sorted(obj))
+
+
+def _identity_key(s):
+    """Port of AiProfile.identityKey: normalized base URL, model,
+    temperature, max tokens, normalized headers, SHA-256 key
+    fingerprint -- the raw key never appears."""
+    import hashlib
+    return "|".join([
+        _norm_base(s["base_url"]), s["model"], str(s["temperature"]),
+        str(s["max_tokens"]), _normalized_headers(s["custom_headers"]),
+        hashlib.sha256(s["api_key"].encode("utf-8")).hexdigest()])
+
+
+def validate_all():
+    """Port of AIPlugin.validateAllDistinctProfiles: resolve every
+    capability profile, dedup by identityKey (all-default costs one
+    probe), send the upstream validation request to each distinct
+    profile, and return the first error or None."""
+    g = _load_general()
+    d = _default_profile(g)
+    seen = {}
+    for cap in _CAPS:
+        s = _profile_for(cap, g, d)
+        seen.setdefault(_identity_key(s), s)
+    for s in seen.values():
+        try:
+            _complete("Reply with the single character: 1", "1", s)
+        except Exception as exc:
+            return str(exc)
+    return None
