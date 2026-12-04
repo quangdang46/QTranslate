@@ -7,6 +7,7 @@ SupportedLanguages. Live behavior (gtx + dict-chrome-ex fallback)
 verified 2026-10-07.
 """
 import json
+import queue
 import random
 import sys
 import threading
@@ -385,22 +386,27 @@ def translate(text: str, sl: str = "auto", tl: str = "en", tkk: str = "0.0",
         data = None
     else:
         data = ("q=" + q).encode()
-    req = urllib.request.Request(
+    primary_req = urllib.request.Request(
         service_host() + path, data=data,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                  "Accept": "*/*", "Accept-Language": "en-US;q=0.8,en;q=0.6"})
-    # GoogleEndpointHealth port: an open circuit skips the throttled
-    # primary entirely; the dict-chrome-ex fallback below serves instead.
-    permit = ENDPOINT_HEALTH.try_acquire()
-    if permit is not None:
+    fb_req = urllib.request.Request(
+        service_host() + ("/translate_a/single?client=dict-chrome-ex"
+                          "&sl={}&tl={}&dt=t&q={}").format(sl, tl, q),
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+
+    class _Fatal(Exception):
+        """A primary failure the fallback cannot fix -- upstream's
+        suppressesFallback (a deterministic 4xx, not throttling)."""
+
+    def _primary_call(permit):
+        """-> text; records ENDPOINT_HEALTH exactly once; raises."""
         try:
-            with common.http_open(req) as r:
+            with common.http_open(primary_req) as r:
                 obj = parse_json_lenient(r.read().decode("utf-8"))
                 b, _, _, g = _translate_response(obj, sl, tl)
-                # J7's phonetics source. The request has always asked for
-                # `dt=rm`, and this line has always parsed it — the value was
-                # then discarded for nine months. Now reported through the
-                # caller's own sink rather than module state.
+                # J7's phonetics source: `dt=rm` romanization reported
+                # through the caller's sink, not module state.
                 if out is not None:
                     out[0] = g or ""
                 else:
@@ -416,27 +422,148 @@ def translate(text: str, sl: str = "auto", tl: str = "en", tkk: str = "0.0",
             elif e.code >= 500:
                 ENDPOINT_HEALTH.record_failure(permit)
             else:
-                raise
+                ENDPOINT_HEALTH.release(permit)
+                raise _Fatal(e)
+            raise
         except Exception:
             # Network/parse failures are endpoint-transient upstream too:
             # they feed the breaker and still fall back below.
             ENDPOINT_HEALTH.record_failure(permit)
-        finally:
-            ENDPOINT_HEALTH.release(permit)
-    fb = ("/translate_a/single?client=dict-chrome-ex&sl={}&tl={}&dt=t&q={}"
-          .format(sl, tl, q))
-    req = urllib.request.Request(
-        service_host() + fb, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-    # The dict-chrome-ex fallback sends no `dt=rm`, so it yields no
-    # romanization. Clear the channel rather than leave a previous value in
-    # place: the sink contract is "this call's value", and the fallback IS
-    # this call. A caller passing a fresh sink needs no separate clearing.
-    if out is not None:
-        out[0] = ""
-    else:
-        set_romanization("")
-    with common.http_open(req) as r:
-        return _parse(parse_json_lenient(r.read().decode("utf-8")))
+            raise
+
+    def _fallback_call():
+        # The dict-chrome-ex fallback sends no `dt=rm`, so it yields no
+        # romanization. Clear the channel rather than leave a previous
+        # value in place: the sink contract is "this call's value", and
+        # the fallback IS this call.
+        if out is not None:
+            out[0] = ""
+        else:
+            set_romanization("")
+        with common.http_open(fb_req) as r:
+            return _parse(parse_json_lenient(r.read().decode("utf-8")))
+
+    def _fallback_first():
+        """hedgeBudget.prefersFallbackNow(): fallback alone, then the
+        slow primary only if the fallback cannot serve -- an unreachable
+        fallback can never fail a request the primary could have served."""
+        try:
+            return _fallback_call()
+        except Exception as fb_err:
+            permit = ENDPOINT_HEALTH.try_acquire()
+            if permit is None:
+                raise fb_err
+            try:
+                res = _primary_call(permit)
+            except _Fatal as f:
+                raise f.args[0]
+            HEDGE_BUDGET.record_fallback_unusable()
+            return res
+
+    # GoogleTranslatorService.translateWithUnofficialAPI: the fallback
+    # exists for a throttled primary, so reaching it only after the
+    # primary's whole timeout defeats it. The two paths run against a
+    # hedge budget instead of strictly one after the other.
+    if HEDGE_BUDGET.prefers_fallback_now():
+        return _fallback_first()
+
+    # GoogleEndpointHealth port: an open circuit skips the throttled
+    # primary entirely; the dict-chrome-ex fallback serves instead.
+    permit = ENDPOINT_HEALTH.try_acquire()
+    if permit is None:
+        return _fallback_call()
+
+    if permit[1]:
+        # Half-open probe: never raced -- hedging it would cancel the
+        # very answer the circuit is waiting for.
+        try:
+            return _primary_call(permit)
+        except _Fatal as f:
+            raise f.args[0]
+
+    # Hedged race. The fallback waits for `armed` instead of starting
+    # with the primary, so an ordinary request still costs one call.
+    results = queue.Queue()
+    armed = threading.Event()
+
+    def _unwrap(e):
+        return e.args[0] if isinstance(e, _Fatal) else e
+
+    def _primary_thread():
+        try:
+            results.put(("p", _primary_call(permit), None))
+        except _Fatal as f:
+            results.put(("p", None, f))
+        except Exception as e:
+            results.put(("p", None, e))
+
+    def _fallback_thread():
+        armed.wait()
+        try:
+            results.put(("f", _fallback_call(), None))
+        except Exception as e:
+            results.put(("f", None, e))
+
+    threading.Thread(target=_primary_thread, daemon=True).start()
+    threading.Thread(target=_fallback_thread, daemon=True).start()
+
+    try:
+        tag, val, err = results.get(timeout=PRIMARY_HEDGE_S)
+    except queue.Empty:
+        tag = None   # primary missed the hedge budget
+
+    if tag == "p" and err is None:
+        # Answered inside the budget.
+        HEDGE_BUDGET.record_primary_answered()
+        return val
+    if tag == "p":
+        # Failed inside the budget. A suppressesFallback error is
+        # returned as-is -- the other host cannot fix it; anything else
+        # arms the fallback and takes its answer.
+        if isinstance(err, _Fatal):
+            raise _unwrap(err)
+        perr = err
+        armed.set()
+        _, val, err = results.get()
+        if err is None:
+            return val
+        raise perr
+
+    # Primary missed the budget: arm the fallback and take whichever
+    # path answers first.
+    armed.set()
+    tag, val, err = results.get()
+    if tag == "p":
+        if err is None:
+            return val
+        # Primary failed first -> the fallback's answer decides.
+        perr = err
+        _, val, ferr = results.get()
+        if ferr is None:
+            return val
+        raise _unwrap(perr)
+    if err is None:
+        # A primary answer already in hand wins over the fallback's,
+        # so a slow primary that did answer is never discarded.
+        try:
+            while True:
+                t2, v2, e2 = results.get_nowait()
+                if t2 == "p":
+                    if e2 is None:
+                        return v2
+                    break
+        except queue.Empty:
+            pass
+        # The fallback served while the primary was too slow: a fact
+        # about this service's patience, not the endpoint -- noted
+        # privately, never recorded on the shared circuit.
+        HEDGE_BUDGET.record_miss()
+        return val
+    # Fallback failed first -> the primary's answer decides.
+    _, val, perr = results.get()
+    if perr is None:
+        return val
+    raise _unwrap(perr)
 
 
 class _GoogleEndpointHealth:
@@ -541,6 +668,59 @@ class _GoogleEndpointHealth:
 # Shared by translate() and google_spell.check() -- see the class
 # docstring; upstream shares one tracker between both services.
 ENDPOINT_HEALTH = _GoogleEndpointHealth()
+
+
+PRIMARY_HEDGE_S = 2.0   # GoogleTranslatorService.PRIMARY_HEDGE_MILLIS
+
+
+class _GoogleHedgeBudget:
+    """Port of GoogleTranslatorService.HedgeBudget.
+
+    "The primary did not answer within the hedge budget" is NOT a
+    primary failure: the host answers, only later than this service is
+    willing to wait. Recording it on the shared ENDPOINT_HEALTH circuit
+    would take every other consumer down with it -- and google_spell
+    has no second host. So the translator keeps its own bounded note:
+    after MISS_THRESHOLD consecutive misses the fallback is asked first
+    for DIRECT_FALLBACK_S, then the primary is re-probed hedged as
+    usual. A primary answer inside the budget, or a fallback that
+    cannot serve, clears the note.
+    """
+
+    MISS_THRESHOLD = 2
+    DIRECT_FALLBACK_S = 30.0   # DIRECT_FALLBACK_MILLIS
+
+    def __init__(self, clock=None):
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._misses = 0
+        self._direct_until = 0.0
+
+    def prefers_fallback_now(self):
+        with self._lock:
+            return (self._misses >= self.MISS_THRESHOLD
+                    and self._clock() < self._direct_until)
+
+    def record_primary_answered(self):
+        self._clear()
+
+    def record_fallback_unusable(self):
+        self._clear()
+
+    def record_miss(self):
+        with self._lock:
+            self._misses += 1
+            if self._misses >= self.MISS_THRESHOLD:
+                self._direct_until = self._clock() + self.DIRECT_FALLBACK_S
+
+    def _clear(self):
+        with self._lock:
+            self._misses = 0
+            self._direct_until = 0.0
+
+
+# Private to this service, like upstream -- never touches ENDPOINT_HEALTH.
+HEDGE_BUDGET = _GoogleHedgeBudget()
 
 
 def _google_api_key() -> str:
