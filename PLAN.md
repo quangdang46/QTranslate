@@ -820,3 +820,14 @@ These need a real interactive session (real input devices / visible desktop):
 | `core/shared/notification/*` | `notify.py`, `qt/notify.py` |
 | `core/ocr/*` | `services/ocr.py`, `qt/ocr_window.py` |
 | `core/document/*` | `document.py`, `pdf_layout.py` |
+
+---
+
+## Implementation status (2026-12-04, all waves landed on origin/main)
+
+- **W0** `f586f07` `8d22fe9`: per-provider timeout (no fallback starvation), mouse-hook ctypes argtypes, single-instance process-owner check, history 4-slot, prepareInputText `\r`.
+- **W1** `443ae0a` `1226189` `51c5642`: DeepL rejected-key latch + Retry-After + UTF-16 chunker + header auth + api-free host; Google hedge + HedgeBudget; LibreTranslate batch + document `_SegmentRunner` (txt/srt/vtt/docx/pdf); Yandex->Mozhi fallback conditions; Reverso dict lookup; Wikipedia REST; strict semver updater.
+- **W2** `e8de693`: rules re-translate (explicit-source target publish, AUTO keeps "auto", comparison gated on Compare preset), safeSummary 160 + generation fencing, spell/TTS lang resolution order, document batch 30s timeout + unreachable-batch fix.
+- **W3** `33afb5d`: clipboard signature monitor (non-Windows), popup focus/blur idle restart. C8/C10/C11/C24/C32 verified at parity or documented divergence.
+- **W4** `4a354e0`: AI profile resolution (-1/blank-inherit/UseDefault/presets/local-endpoint key rule), validate-all-before-write, error.code mapping, finish_reason=length, secrets-backed API keys.
+- **Verify**: 200 suites / 2 env-only fails (theme count, provider_api_keys fixed->now ok); live sweep 27-28/31 LIVE-OK (provider-side DEAD: deepl rate-limit, mozhi 500, wordreference empty, transient reverso 403). App launches clean; no stray processes.
