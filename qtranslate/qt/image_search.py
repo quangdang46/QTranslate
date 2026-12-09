@@ -65,6 +65,8 @@ class _Tile(QFrame):
         self.tile_id = _Tile._next_id
         _Tile._next_id += 1
         self.setFrameShape(QFrame.StyledPanel)
+        # A tile is clickable (preview): the hand cursor says so.
+        self.setCursor(Qt.PointingHandCursor)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(2)
@@ -96,6 +98,19 @@ class _Tile(QFrame):
                     Qt.SmoothTransformation))
         except RuntimeError:
             pass                                    # dialog closed
+
+    def mousePressEvent(self, event):              # noqa: N802 (Qt name)
+        # The tile used to be a dead end: no click handler at all, so a
+        # click did nothing. A click now opens the preview dialog on
+        # the search window (title, licence, full image / source page).
+        try:
+            dlg = self.window()
+            if hasattr(dlg, "_preview_tile"):
+                pm = self.img.pixmap()
+                dlg._preview_tile(self.result, pm)
+        except Exception:
+            pass
+        super().mousePressEvent(event)
 
 
 def _imgsearch_cfg():
@@ -237,6 +252,48 @@ class ImageSearchDialog(QDialog):
         tile = self._tiles.get(tile_id)
         if tile is not None:
             tile.set_pixmap(pm)
+
+    def _preview_tile(self, result, pixmap):
+        """A tile click opens the image preview: the thumbnail (or the
+        full image when it is already loaded), title + attribution /
+        licence, and buttons to the full image and the Commons page."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        dlg = QDialog(self)
+        dlg.setWindowTitle(result.get("title") or "Image")
+        dlg.resize(520, 480)
+        lay = QVBoxLayout(dlg)
+        img = QLabel(dlg)
+        img.setAlignment(Qt.AlignCenter)
+        pm = pixmap if pixmap is not None and not pixmap.isNull() \
+            else QPixmap()
+        if not pm.isNull():
+            img.setPixmap(pm.scaled(480, 360, Qt.KeepAspectRatio,
+                                    Qt.SmoothTransformation))
+        else:
+            img.setText("Image not loaded yet")
+        lay.addWidget(img, 1)
+        cap = QLabel(_Tile._caption(result), dlg)
+        cap.setWordWrap(True)
+        lay.addWidget(cap)
+        row = QHBoxLayout()
+        full = QPushButton("Open full image", dlg)
+        full.clicked.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl(result.get("url") or "")))
+        row.addWidget(full)
+        src = QPushButton("Open source page", dlg)
+        src.clicked.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl(result.get("source") or "")))
+        row.addWidget(src)
+        close = QPushButton("Close", dlg)
+        close.clicked.connect(dlg.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+        # Keep the dialog alive: a local would be GC'd on return.
+        self._preview = dlg
+        dlg.show()
 
     def _clear_grid(self):
         while self.grid.count():

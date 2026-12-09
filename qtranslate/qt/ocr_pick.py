@@ -16,9 +16,22 @@ pixels are the screen's, exactly as native's are.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QBuffer, QByteArray, QPoint, QRect, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
+
+# B13: ms to wait after hiding the overlay before grabbing the screen.
+# A synchronous grab right after hide() captured the still-mapped
+# overlay as a 100%-black frame; 200 ms is one repaint several times
+# over, even on a composited desktop, and imperceptible to the user.
+_GRAB_DELAY_MS = 200
+
+
+def _safe_call(fn, rect):
+    try:
+        fn(rect)
+    except Exception:
+        pass
 class RegionPicker(QWidget):
     """A full-screen overlay that returns the rectangle the user drags.
 
@@ -72,8 +85,11 @@ class RegionPicker(QWidget):
         elif self._actions:
             self._show_actions(rect)
         else:
+            # B13: hide first, grab later -- grabbing synchronously
+            # here captured the still-mapped overlay as a black frame.
             self.hide()
-            self._picked(rect)
+            QTimer.singleShot(_GRAB_DELAY_MS,
+                              lambda r=rect: self._picked(r))
 
     def keyPressEvent(self, e):
         k = e.key()
@@ -89,8 +105,12 @@ class RegionPicker(QWidget):
                     self.hide()
                     self._picked(None)
             else:
+                # B13: same hide-then-grab race as the release path.
                 self.hide()
-                self._picked(rect if rect.width() >= 4 else None)
+                QTimer.singleShot(
+                    _GRAB_DELAY_MS,
+                    lambda r=rect: self._picked(
+                        r if r.width() >= 4 else None))
         elif k in (Qt.Key_S, Qt.Key_C):
             pm = self._grab()
             data = self._png_of(pm) if pm is not None else None
@@ -187,10 +207,11 @@ class RegionPicker(QWidget):
         self.hide()
         self._picked(None)
         if fn is not None:
-            try:
-                fn(rect)
-            except Exception:
-                pass
+            # B13: the action grabs the screen (Translate/Copy Text/
+            # Copy Image/Save Image all call grab_rect) -- defer it
+            # until X has unmapped this overlay and repainted the
+            # desktop, or the grab is a black frame.
+            QTimer.singleShot(_GRAB_DELAY_MS, lambda: _safe_call(fn, rect))
 
     def _clear_actions(self):
         for b in self._action_btns:
