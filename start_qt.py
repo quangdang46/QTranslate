@@ -27,10 +27,23 @@ if sys.version_info < (3, 10):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 missing = []
+_linux_lib_hint = ""
 try:
     import PySide6  # noqa: F401
-except Exception:
+except Exception as exc:
     missing.append("PySide6")
+    # B6: on stock Linux the import dies on a missing SYSTEM library
+    # (libEGL.so.1, libxcb-cursor, libxkbcommon-x11) with a bare
+    # ImportError -- name the fix instead of a traceback.
+    if sys.platform.startswith("linux"):
+        _linux_lib_hint = (
+            "  PySide6 failed to import (%s).\n"
+            "  On Debian/Ubuntu this is usually a missing system "
+            "library, not a pip problem:\n"
+            "    sudo bash tools/install-linux-deps.sh\n"
+            "  (or: sudo apt install libegl1 libgl1 libxkbcommon0 "
+            "libxkbcommon-x11-0 libxcb-cursor0 libdbus-1-3 xclip)\n"
+            % exc)
 # `keyboard` aborts the process on macOS Cocoa (not a catchable ImportError),
 # so only import it where the app actually uses global hotkeys: Windows.
 if sys.platform == "win32":
@@ -45,6 +58,8 @@ except Exception:
 
 if missing:
     print("Missing: " + ", ".join(missing))
+    if _linux_lib_hint:
+        print(_linux_lib_hint, end="")
     print("Install with:  pip install -r requirements.txt")
     print("  (or just the missing ones:  pip install %s)"
           % " ".join(missing))

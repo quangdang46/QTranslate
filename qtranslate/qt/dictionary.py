@@ -42,6 +42,12 @@ DICT_ICONS = {
     "Oxford Learner Dictionary": "oxford",
 }
 
+# B5: the strip's DEFAULT cell decides the lookup outcome. Google
+# Search is first in DictionariesOrder but returns nothing for a plain
+# word behind the Google anti-bot block; Oxford Learner answers in
+# ~2 s, so it is the default whenever it is enabled.
+_PREFERRED_DEFAULT_DICT = "Oxford Learner Dictionary"
+
 # The strip's cell: 42 pixels at native's own 11 services, of which 1
 # is the divider that separates it from the cell before, 3 the gap, 16
 # the icon and 22 the label. At a different service count the cell
@@ -226,7 +232,17 @@ class DictionaryWindow(Base):
             w = cell_w + (self.SIZE[0] - 1 - STRIP_X - cell_w * n
                           if i == n - 1 else 0)
             self.strip.append(self._strip_cell(i, name, w))
-        self.select(self.strip[0] if self.strip else None)
+        # B5: the default cell decides the outcome -- Google Search
+        # (first in DictionariesOrder) returns nothing for a plain word
+        # behind the Google anti-bot block, while Oxford Learner
+        # answers in ~2s. Prefer Oxford when it is enabled; otherwise
+        # keep the first cell.
+        default = self.strip[0] if self.strip else None
+        for cell in self.strip:
+            if cell.property("display") == _PREFERRED_DEFAULT_DICT:
+                default = cell
+                break
+        self.select(default)
 
     def _clear_strip(self):
         """Delete every widget a strip cell owns.
@@ -368,6 +384,10 @@ class DictionaryWindow(Base):
                                            cfg=cfg)
             except Exception as exc:            # noqa: BLE001
                 cards, summary = [], "[error] %s" % exc
+            # B5: the single-service fan-out now lives in
+            # dictionary_search.search() itself -- a lone service that
+            # returns nothing retries the remaining enabled ones there,
+            # so this window makes exactly one search call per lookup.
             html = DS.render(cards, word) if cards else ""
 
             def _show():

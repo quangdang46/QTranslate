@@ -66,7 +66,12 @@ def _pane_font():
     return name, size, max(6, int(round(PANE_FONT_PX * size / 9.0)))
 
 
-# The result pane starts with native's own "nothing came back" line.
+# The result pane starts EMPTY. It used to start with native's own
+# "nothing came back" line ("No data returned (timeout while sending
+# data.)") -- which is how the app greeted the user with an error at
+# startup before they had typed anything (B2). The string stays as a
+# sentinel (on_swap / replace-selection guards compare against it),
+# but it must never be shown as the initial content.
 EMPTY_RESULT = "No data returned (timeout while sending data)."
 
 # Instant translation (.tmp MainStore.observeInstantTranslation):
@@ -270,7 +275,9 @@ class MainWindow(Base):
             % (self._mw_text, pane_family, pane_px))
         self.out.document().setDefaultFont(QFont(pane_family, pane_pts))
         self.out.document().setDocumentMargin(0)
-        self.out.setPlainText(EMPTY_RESULT)
+        # B2: an empty pane, not EMPTY_RESULT -- the old placeholder
+        # greeted the user with a provider error at startup.
+        self.out.setPlainText("")
         # Native keeps the back-translation in its OWN pane below the
         # result (Contents.EditBackTranslation is a separate stored
         # field, and General.BackTranslationSplitterPos records the
@@ -851,6 +858,13 @@ class MainWindow(Base):
                     or self._browsing_history()):
                 return
             text = self.src.toPlainText()
+            # B2: the source pane ships with the help text
+            # (default_source_text()) -- instant-translating it greets
+            # the user with a provider error at startup ("No data
+            # returned…") before they typed anything. Help text is
+            # documentation, not input: skip it until the user edits.
+            if text.strip() == default_source_text().strip():
+                return
             # .tmp clears the output the moment the input goes blank --
             # no request is spent on an empty string.
             if not text.strip():
@@ -890,6 +904,22 @@ class MainWindow(Base):
             # so a stale answer must not overwrite it.
             if self.src.toPlainText() != text:
                 return
+            # B2: an instant failure must not paint the provider's
+            # failure string into the output pane (that is how the app
+            # used to greet the user with an error at startup). Leave
+            # the pane alone and say why in the status bar instead.
+            # The manual Translate path keeps rendering native's error
+            # string (pinned by regress_app_reliability_e2e).
+            if not getattr(res, "ok", True):
+                try:
+                    self.app._note_translation_failure(res)
+                except Exception:
+                    pass
+                return
+            try:
+                self.app._note_provider_substitution(res)
+            except Exception:
+                pass
             self.render(getattr(res, "text", "") or "")
         except Exception:
             pass
@@ -1019,6 +1049,23 @@ class MainWindow(Base):
                "MinimizeToTrayOnMinimize", False)
         toggle(82, "Minimize to system tray on close",
                "MinimizeToTrayOnClose", False)
+        # B9: the tray-only switches, mirrored here so the app is fully
+        # usable on a desktop with no system tray (where the tray menu
+        # never appears). Same handlers the tray menu calls.
+        m.addSeparator()
+        hk = QAction(lab.get(83, "Enable global hotkeys"), self)
+        hk.setCheckable(True)
+        hk.setChecked(bool(getattr(app, "hotkeys_on", True)))
+        hk.toggled.connect(
+            lambda on: app.set_hotkeys_enabled(bool(on)))
+        m.addAction(hk)
+        mm = QAction(lab.get(84, "Mouse mode enabled"), self)
+        mm.setCheckable(True)
+        mm.setChecked(bool(getattr(app, "_mouse_enabled", False)))
+        mm.triggered.connect(
+            lambda _c=False, a=mm: a.setChecked(
+                bool(app.toggle_mouse_enabled())))
+        m.addAction(mm)
         # Items 85-88: the "On startup" group -- a disabled caption plus
         # three exclusive actions writing General.MainWindowStartupAction
         # (0=Show window, 1=Minimize to tray, 2=Restore previous state).

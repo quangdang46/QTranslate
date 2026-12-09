@@ -26,10 +26,11 @@ class ClipboardBusyError(RuntimeError):
 def write_text(text) -> bool:
     """Write text to the clipboard; True on success (native FUN_0043BE56).
 
-    pyperclip first; on Linux, when pyperclip has no backend (no
-    xclip/xsel), the Qt clipboard is the fallback -- the running app
-    always has a QApplication, so this is the path that actually
-    works on a stock Linux desktop.
+    pyperclip first: this is also called from worker threads
+    (``selection`` restore), where touching the Qt clipboard would be
+    thread-unsafe. Writing via xclip cannot deadlock -- it takes
+    ownership, it never waits on the current owner. UI-thread callers
+    that need a read use ``read_text_qt()`` instead (B1).
     """
     try:
         import pyperclip
@@ -50,13 +51,38 @@ def write_text(text) -> bool:
 def read_text() -> str:
     """Read the clipboard as text; "" when unavailable/empty.
 
-    pyperclip first, Qt clipboard fallback on Linux (see write_text).
+    pyperclip first: this is called from worker threads (the
+    ``selection`` capture poll), where touching the Qt clipboard would
+    be thread-unsafe -- and from a worker it cannot deadlock, because
+    the UI thread stays free to serve the X11 selection request.
+    UI-thread callers must use ``read_text_qt()`` instead (B1).
     """
     try:
         import pyperclip
         return pyperclip.paste() or ""
     except Exception:
         pass
+    try:
+        cb = _qt_clipboard()
+        if cb is None:
+            return ""
+        return cb.text() or ""
+    except Exception:
+        return ""
+
+
+def read_text_qt() -> str:
+    """Read the clipboard as text on the UI thread; "" if unavailable.
+
+    UI-THREAD ONLY. The running app's Qt clipboard, same-process (no
+    subprocess, no round-trip to an external owner), so it cannot
+    deadlock the way ``pyperclip.paste()`` does when this app itself
+    owns the clipboard: xclip waits for the selection owner to answer,
+    and when the owner IS this app on the blocked UI thread the whole
+    app freezes (B1: ``_clipboard_text`` hotkey paths). Returns ""
+    (not None) when there is no QApplication -- callers then fall back
+    to ``read_text()``.
+    """
     try:
         cb = _qt_clipboard()
         if cb is None:
