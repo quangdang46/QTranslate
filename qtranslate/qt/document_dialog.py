@@ -9,10 +9,10 @@ window's current selection, like upstream's translationContextChanged.
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog,
-                               QHBoxLayout, QLabel, QLineEdit,
-                               QProgressBar, QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
+                               QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QProgressBar, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from qtranslate import document as DOC
 
@@ -75,6 +75,19 @@ class DocumentTranslationDialog(QDialog):
         self.pdf_mode.addItem("Text-only")
         self.pdf_mode.setCurrentIndex(1)
         ph.addWidget(self.pdf_mode, 1)
+        # OCR fallback for scanned pages (text-only mode). Default
+        # on: a scanned PDF is the case the user brings here, and
+        # the core default stays off so the refusal tests keep
+        # passing. Ticking it with Layout-aware selected falls back
+        # to text-only + OCR -- a scanned page has no text blocks to
+        # overlay, so layout-aware keeps its honest refusal.
+        self.ocr_box = QCheckBox("OCR scanned pages")
+        self.ocr_box.setChecked(True)
+        self.ocr_box.setToolTip(
+            "Run OCR on pages without selectable text. Layout-aware "
+            "mode falls back to text-only when this is on.")
+        self.ocr_box.toggled.connect(self._suggest_output)
+        ph.addWidget(self.ocr_box)
         self.pdf_row.hide()
         lay.addWidget(self.pdf_row)
 
@@ -138,11 +151,23 @@ class DocumentTranslationDialog(QDialog):
         self.raise_()
         self.activateWindow()
 
+    def _effective_mode(self):
+        """The mode the run will actually use: layout-aware only
+        when it is selected AND OCR is off, otherwise text-only
+        (a scanned page has no blocks to overlay)."""
+        if self._fmt != "pdf":
+            return "text_only"
+        if self.pdf_mode.currentIndex() == 1:
+            return "text_only"
+        if getattr(self, "ocr_box", None) is not None \
+                and self.ocr_box.isChecked():
+            return "text_only"
+        return "layout_aware"
+
     def _suggest_output(self):
         if not self._input:
             return
-        mode = ("text_only" if self.pdf_mode.currentIndex() == 1
-                else "layout_aware")
+        mode = self._effective_mode()
         self._output = DOC.default_output(self._input, self._fmt, mode)
         self.out_field.setText(self._output)
         self.out_btn.setEnabled(True)
@@ -192,8 +217,28 @@ class DocumentTranslationDialog(QDialog):
         sl = getattr(self.app, "source", "auto") or "auto"
         tl = getattr(self.app, "target", "vi") or "vi"
         translator = self._engine_translator(service)
-        mode = ("text_only" if self.pdf_mode.currentIndex() == 1
-                else "layout_aware")
+        mode = self._effective_mode()
+        ocr = bool(self._fmt == "pdf" and self.ocr_box.isChecked())
+        ocr_key, ocr_lang = "helloworld", "eng"
+        if ocr:
+            # Core document.py stays config-free: the dialog reads
+            # the OCR key/language (app._ocr_settings) and passes
+            # them in as parameters.
+            try:
+                settings = getattr(self.app, "_ocr_settings", None)
+                if callable(settings):
+                    k, c = settings()
+                    if k:
+                        ocr_key = k
+                    if c:
+                        ocr_lang = c
+            except Exception:
+                pass
+            try:
+                from qtranslate.services.ocr import ocr_language
+                ocr_lang = ocr_language(ocr_lang)
+            except Exception:
+                ocr_lang = "eng"
         self._running = True
         self._cancel = False
         self._done_output = None
@@ -202,7 +247,8 @@ class DocumentTranslationDialog(QDialog):
         self.close_btn.setEnabled(False)
         import threading
         threading.Thread(target=self._worker,
-                         args=(translator, sl, tl, mode),
+                         args=(translator, sl, tl, mode, ocr, ocr_key,
+                               ocr_lang),
                          daemon=True).start()
 
     def _engine_translator(self, service):
@@ -237,11 +283,13 @@ class DocumentTranslationDialog(QDialog):
                 done, total,
                 (" — " + current) if current else ""))
 
-    def _worker(self, translator, sl, tl, mode):
+    def _worker(self, translator, sl, tl, mode, ocr=False,
+                ocr_api_key="helloworld", ocr_lang="eng"):
         try:
             out = DOC.translate_document(
                 self._input, self._output, sl, tl, translator,
-                pdf_mode=mode,
+                pdf_mode=mode, ocr_fallback=ocr,
+                ocr_api_key=ocr_api_key, ocr_lang=ocr_lang,
                 on_progress=lambda d, t, c: self.app._on_ui(
                     lambda: self._progress(d, t, c)),
                 is_cancelled=lambda: self._cancel)

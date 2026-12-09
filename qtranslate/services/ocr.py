@@ -7,6 +7,7 @@
   key "helloworld" works for smoke tests.
 """
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from qtranslate import common
@@ -14,6 +15,22 @@ import uuid
 
 OCR_HOST = "https://api.ocr.space/parse/image"
 _UA = {"User-Agent": "QTranslate-re/1.0"}
+
+# Last stage failure recorded by _ocr_stage, so callers can tell a
+# rate-limit (HTTP 429) apart from "no backend installed" apart from
+# "the service could not be reached" (document.py maps it to an
+# honest DocumentTranslationError). Reset at the start of every
+# ocr_text call; "" means no stage recorded a failure.
+last_error = ""
+
+
+def _note_error(msg):
+    global last_error
+    last_error = msg
+
+
+def _short_err(e, limit=120):
+    return " ".join(str(e).split())[:limit] or e.__class__.__name__
 
 
 def _native_multipart(image_bytes: bytes, api_key: str, lang: str,
@@ -276,7 +293,15 @@ def _ocr_stage(name, image_bytes, lang, api_key):
             obj = ocr_space(image_bytes, api_key, lang)
             return (obj["ParsedResults"][0]["ParsedText"].strip()
                     or "")
-        except Exception:
+        except urllib.error.HTTPError as e:
+            # The old code swallowed every failure to None, so a 429
+            # rate-limit (common on the shared "helloworld" demo key)
+            # was indistinguishable from "backend absent". Record the
+            # status so ocr_text's RuntimeError can name it.
+            _note_error("ocr.space HTTP %s" % e.code)
+            return None
+        except Exception as e:
+            _note_error("ocr.space unreachable: %s" % _short_err(e))
             return None
     if name == "google-vision":
         # plugins/google-services GoogleOCRService: Cloud Vision
@@ -323,7 +348,12 @@ def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
     or was unavailable this used to return "", indistinguishable from
     "the image contains no text". It now raises RuntimeError, so the
     app can show an OCR error instead of an empty result. "" is
-    returned only when at least one stage ran and found no text."""
+    returned only when at least one stage ran and found no text. The
+    RuntimeError names the last recorded stage failure (e.g. the
+    ocr.space HTTP status) and whether tesseract is installed, so
+    callers can tell 429 vs unreachable vs no-backend apart."""
+    global last_error
+    last_error = ""
     ext = _extension_ocr(image_bytes, lang, api_key)
     if ext is not None:
         return ext
@@ -339,9 +369,14 @@ def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
             ran = True
     if ran:
         return ""
+    import shutil
+    tess = ("tesseract is not installed"
+            if shutil.which("tesseract") is None
+            else "tesseract found no text")
+    detail = last_error or "no OCR backend could be reached"
     raise RuntimeError(
-        "OCR failed: no backend could read the image (every stage "
-        "was unavailable or failed).")
+        "OCR failed: no backend could read the image (%s; %s)."
+        % (detail, tess))
 
 
 if __name__ == "__main__":
