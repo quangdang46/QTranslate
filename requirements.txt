@@ -1,6 +1,9 @@
 # qtranslate-re runtime deps (app hotkeys + clipboard).
 # Install: pip install -r requirements.txt
-# Or zero-install: uv run --with keyboard --with pyperclip -- python -I start_app.py
+# Or zero-install: uv run --with PySide6 --with keyboard --with pyperclip -- python -I start_qt.py
+# Python 3.10+ is required (see start_qt.py, which checks at launch).
+# PySide6 is the GUI toolkit; the venv-verified 6.12.1 satisfies this pin.
+PySide6>=6.6,<7
 keyboard==0.13.5
 pyperclip==1.11.0
 

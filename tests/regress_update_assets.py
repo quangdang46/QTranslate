@@ -153,7 +153,55 @@ ck("linux falls back to the portable zip",
    res["download_url"] == "https://example.invalid/dl/QTranslate-6.11.0.zip",
    res["download_url"])
 
-# error path keeps the new key so callers never KeyError
+# --- 2b. version trap (wave C): the compare runs against the PORT's
+# version, not the native version it replicates -----------------------
+# A port release tagged v0.2.0 must compare newer than the running
+# 0.1.0; comparing against native 6.10.0 instead would report
+# "up to date" forever (v0.x < 6.10.0 always). NATIVE_VERSION stays
+# available as a label only -- it is never a comparison operand.
+
+from qtranslate import __version__ as _PORT_VERSION  # noqa: E402
+
+ck("APP_VERSION is the port's own version",
+   U.APP_VERSION == "0.1.0" == _PORT_VERSION,
+   "APP_VERSION=%r __version__=%r" % (U.APP_VERSION, _PORT_VERSION))
+ck("NATIVE_VERSION keeps the replicated native version as a label",
+   U.NATIVE_VERSION == "6.10.0")
+ck("v0.2.0 is newer than the port's 0.1.0", U.is_newer("v0.2.0") is True)
+ck("v0.1.0 is not newer than itself", U.is_newer("v0.1.0") is False)
+ck("v0.0.9 is not newer", U.is_newer("v0.0.9") is False)
+ck("v6.11.0 is still newer (it is above 0.1.0 too)",
+   U.is_newer("v6.11.0") is True)
+ck("explicit current still works",
+   U.is_newer("v0.2.0", current="0.1.0") is True
+   and U.is_newer("v0.2.0", current="0.3.0") is False)
+
+
+def _release_tagged(assets, tag):
+    rel = _release(assets)
+    rel["tag_name"] = tag
+    return rel
+
+
+def _check_tagged(assets, platform, tag):
+    import qtranslate.common as C
+    orig = C.http_open
+    C.http_open = lambda req, opener=None: _Resp(
+        _release_tagged(assets, tag))
+    try:
+        return U.check_for_update(platform=platform)
+    finally:
+        C.http_open = orig
+
+
+res = _check_tagged(["QTranslate-0.2.0-linux-x86_64.AppImage"], "linux",
+                    "v0.2.0")
+ck("a v0.2.0 release is an update for a 0.1.0 install",
+   res["status"] == "update" and res["version"] == "v0.2.0", str(res))
+res = _check_tagged(["QTranslate-0.1.0-linux-x86_64.AppImage"], "linux",
+                    "v0.1.0")
+ck("a v0.1.0 release is current for a 0.1.0 install",
+   res["status"] == "current", str(res))
 import qtranslate.common as _C  # noqa: E402
 _orig_open = _C.http_open
 _C.http_open = lambda req, opener=None: (_ for _ in ()).throw(
