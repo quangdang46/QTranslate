@@ -49,8 +49,26 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-APP_VERSION = "6.10.0"          # the QTranslate version whose behavior is preserved
-BUNDLE_VERSION = "0.1.0"       # this port's own version
+NATIVE_VERSION = "6.10.0"       # the QTranslate version whose behavior is preserved
+
+
+def _port_version() -> str:
+    """The port's own version, read from ``qtranslate/__init__.py`` --
+    the single source of truth (``qtranslate.update_check`` compares
+    release tags against it)."""
+    init = os.path.join(HERE, "qtranslate", "__init__.py")
+    try:
+        with open(init, encoding="utf-8") as fh:
+            m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']',
+                          fh.read(), re.MULTILINE)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return "0.1.0"
+
+
+BUNDLE_VERSION = _port_version()  # this port's own version
 EXE_NAME = "QTranslate"
 
 # The committed spec. Kept as a literal so `git diff` shows any change to the
@@ -70,7 +88,37 @@ import os
 
 block_cipher = None
 
-REPO = os.path.abspath(os.getcwd())
+# Spec-relative, never cwd-relative: running `pyinstaller qtranslate.spec`
+# from another directory used to break entry-point/datas resolution
+# (REPO was os.path.abspath(os.getcwd())). SPECPATH is the directory
+# PyInstaller ran the spec from; __file__ is the fallback when the spec
+# is exec'd by another tool.
+_SPEC_DIR = globals().get("SPECPATH")
+if not _SPEC_DIR:
+    try:
+        _SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        _SPEC_DIR = os.path.abspath(os.getcwd())
+REPO = _SPEC_DIR
+
+# Lazily-imported third-party deps (requirements.txt): a direct-spec
+# build used to lose document translation silently because these only
+# lived in tools/build_bundle.py's --with list. `comtypes` (Windows
+# SAPI) is only importable on Windows, so it is appended conditionally.
+_HIDDENIMPORTS_EXTRA = ['pypdf', 'docx', 'pdfplumber', 'pypdfium2',
+                        'reportlab', 'PIL']
+if os.name == 'nt':
+    _HIDDENIMPORTS_EXTRA.append('comtypes')
+
+# Version resource / icon, repo-relative. The icon is committed under
+# qtranslate/assets/app_icon/ (recovered from the native EXE's RT_ICON
+# resources). The version file only exists after
+# `tools/build_bundle.py` generates it (build/ is gitignored); a direct
+# `pyinstaller qtranslate.spec` run skips the version resource instead
+# of failing on a missing file.
+_VERSION = os.path.join(REPO, 'build', 'assets', 'version_info.txt')
+_ICON = os.path.join(REPO, 'qtranslate', 'assets', 'app_icon',
+                     'QTranslate.ico')
 
 a = Analysis(
     [os.path.join(REPO, 'start_qt.py')],
@@ -176,7 +224,9 @@ a = Analysis(
         # list them so the bundle carries them.
         'keyboard',
         'pyperclip',
-    ],
+        # The lazily-imported document-translation deps, plus the
+        # Windows-only SAPI bridge (see _HIDDENIMPORTS_EXTRA above).
+    ] + _HIDDENIMPORTS_EXTRA,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -218,8 +268,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    version='version_info.txt',
-    icon=['QTranslate.ico'],
+    version=_VERSION if os.path.exists(_VERSION) else None,
+    icon=_ICON if os.path.exists(_ICON) else None,
 )
 
 coll = COLLECT(
@@ -262,11 +312,15 @@ def _quad(v: str) -> tuple:
 def prepare_assets() -> dict:
     """Materialize the exe icon + version resource the spec references.
 
-    The spec names `build/assets/QTranslate.ico` and
-    `build/assets/version_info.txt`. Writing them here (rather than
-    committing a binary blob) keeps the provenance checkable: the icon is
-    copied from the installed native copy when present, and the version
-    info is generated from the constants above.
+    The spec resolves the version file repo-relatively
+    (``build/assets/version_info.txt``) and skips the version resource
+    when it is absent, so a direct ``pyinstaller qtranslate.spec`` run
+    still works; the icon comes from the committed
+    ``qtranslate/assets/app_icon/QTranslate.ico``. Writing the version
+    file here (rather than committing a binary blob) keeps the
+    provenance checkable: the icon is copied from the installed native
+    copy when present, and the version info is generated from the
+    constants above.
 
     Returns {"icon": path_or_None, "version": path}.
     """
@@ -309,21 +363,21 @@ def prepare_assets() -> dict:
     version = os.path.join(BUILD_ASSETS, "version_info.txt")
     # `ffi` fields are the only numbers the resource compiler reads; every
     # version-looking string below is derived from the constants so the exe
-    # metadata cannot drift from BUNDLE_VERSION/APP_VERSION.
-    file_q, prod_q = _quad(BUNDLE_VERSION), _quad(APP_VERSION)
+    # metadata cannot drift from BUNDLE_VERSION/NATIVE_VERSION.
+    file_q, prod_q = _quad(BUNDLE_VERSION), _quad(NATIVE_VERSION)
     with open(version, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(VERSION_INFO % {
             "filevers": ", ".join(str(x) for x in file_q),
             "prodvers": ", ".join(str(x) for x in prod_q),
             "file_version": BUNDLE_VERSION,
-            "product_version": APP_VERSION,
-            "app_version": APP_VERSION,
+            "product_version": NATIVE_VERSION,
+            "app_version": NATIVE_VERSION,
         })
     return {"icon": icon, "version": version}
 
 
 # PyInstaller's Win32 version resource. The numbers are substituted from
-# APP_VERSION/BUNDLE_VERSION by prepare_assets().
+# NATIVE_VERSION/BUNDLE_VERSION by prepare_assets().
 VERSION_INFO = '''# UTF-8
 #
 # For more details about fixed file info 'ffi' see:
@@ -360,29 +414,14 @@ VSVersionInfo(
 
 
 def write_spec() -> str:
-    assets = prepare_assets()
-    spec = SPEC
-    # The spec is written with placeholder basenames and the real (build/)
-    # paths substituted here, so the committed spec stays a readable
-    # template. A placeholder left behind would be a confusing build error
-    # far from its cause, so the substitution is checked.
-    v_repr = repr(assets["version"])
-    spec = spec.replace("'version_info.txt'", v_repr)
-    if assets["icon"]:
-        spec = spec.replace("'QTranslate.ico'", repr(assets["icon"]))
-    # Both placeholders must be gone. An icon-less build is legitimate
-    # (native icon not installed), so only the version path is mandatory.
-    leftovers = [tok for tok in ("'version_info.txt'",)
-                 if tok in spec]
-    if assets["icon"]:
-        leftovers += [tok for tok in ("'QTranslate.ico'",) if tok in spec]
-    if leftovers or v_repr not in spec:
-        raise AssertionError(
-            "spec placeholders were not substituted (%r): the template text "
-            "and the substitution in tools/build_bundle.py have drifted. Fix "
-            "the tool, not the spec." % (leftovers,))
+    # The spec resolves its own paths repo-relatively (REPO is
+    # spec-relative; the version file and icon are located at build time
+    # and skipped when absent), so no token substitution is needed here.
+    # prepare_assets() still runs first so a tool-driven build gets a
+    # versioned exe: it materialises build/assets/version_info.txt.
+    prepare_assets()
     with open(spec_path(), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(spec)
+        fh.write(SPEC)
     return spec_path()
 
 

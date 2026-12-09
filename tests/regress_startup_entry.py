@@ -115,6 +115,45 @@ frozen_cmd = A._windows_command("D:\\Apps\\QTranslate.exe")
 ck("bundle exe registers itself, quoted",
    frozen_cmd == '"D:\\Apps\\QTranslate.exe"', frozen_cmd)
 
+# --- Linux XDG autostart (wave C) -------------------------------------
+# On Linux there is no winreg and no LaunchAgent: startup_entry() must
+# answer with the ~/.config/autostart/qtranslate.desktop entry. The
+# real home is never touched -- _linux_desktop_path is pointed at a
+# temp dir for the duration of these checks.
+if sys.platform.startswith("linux"):
+    import tempfile
+    _tmp = tempfile.mkdtemp(prefix="qtranslate-autostart-")
+    _orig_path = A._linux_desktop_path
+    A._linux_desktop_path = lambda: os.path.join(_tmp, "qtranslate.desktop")
+    try:
+        present_l, setter_l = A.startup_entry()
+        ck("linux autostart absent reports False", present_l is False)
+        setter_l(True)
+        _desk = os.path.join(_tmp, "qtranslate.desktop")
+        ck("set(True) writes the .desktop file", os.path.exists(_desk))
+        _text = open(_desk, encoding="utf-8").read() if os.path.exists(
+            _desk) else ""
+        ck(".desktop has the XDG header and Exec line",
+           _text.startswith("[Desktop Entry]\n") and "Exec=" in _text,
+           _text)
+        ck("source checkout Exec runs start_qt.py under the interpreter",
+           "start_qt.py" in _text and "-I" in _text, _text)
+        present_l2, setter_l2 = A.startup_entry()
+        ck("linux autostart present reports True", present_l2 is True)
+        setter_l2(False)
+        ck("set(False) removes the .desktop file",
+           not os.path.exists(_desk))
+        # Frozen bundle: the Exec line is the bundle binary itself.
+        _present_f, _setter_f = A._linux_entry(
+            executable="/opt/QTranslate/QTranslate")
+        _setter_f(True)
+        _text_f = open(_desk, encoding="utf-8").read()
+        ck("frozen bundle Exec is the bundle binary",
+           "Exec=/opt/QTranslate/QTranslate" in _text_f, _text_f)
+        _setter_f(False)
+    finally:
+        A._linux_desktop_path = _orig_path
+
 if fails:
     print("FAIL %d" % len(fails))
     for f in fails:

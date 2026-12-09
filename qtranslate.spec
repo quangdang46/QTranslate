@@ -13,7 +13,37 @@ import os
 
 block_cipher = None
 
-REPO = os.path.abspath(os.getcwd())
+# Spec-relative, never cwd-relative: running `pyinstaller qtranslate.spec`
+# from another directory used to break entry-point/datas resolution
+# (REPO was os.path.abspath(os.getcwd())). SPECPATH is the directory
+# PyInstaller ran the spec from; __file__ is the fallback when the spec
+# is exec'd by another tool.
+_SPEC_DIR = globals().get("SPECPATH")
+if not _SPEC_DIR:
+    try:
+        _SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        _SPEC_DIR = os.path.abspath(os.getcwd())
+REPO = _SPEC_DIR
+
+# Lazily-imported third-party deps (requirements.txt): a direct-spec
+# build used to lose document translation silently because these only
+# lived in tools/build_bundle.py's --with list. `comtypes` (Windows
+# SAPI) is only importable on Windows, so it is appended conditionally.
+_HIDDENIMPORTS_EXTRA = ['pypdf', 'docx', 'pdfplumber', 'pypdfium2',
+                        'reportlab', 'PIL']
+if os.name == 'nt':
+    _HIDDENIMPORTS_EXTRA.append('comtypes')
+
+# Version resource / icon, repo-relative. The icon is committed under
+# qtranslate/assets/app_icon/ (recovered from the native EXE's RT_ICON
+# resources). The version file only exists after
+# `tools/build_bundle.py` generates it (build/ is gitignored); a direct
+# `pyinstaller qtranslate.spec` run skips the version resource instead
+# of failing on a missing file.
+_VERSION = os.path.join(REPO, 'build', 'assets', 'version_info.txt')
+_ICON = os.path.join(REPO, 'qtranslate', 'assets', 'app_icon',
+                     'QTranslate.ico')
 
 a = Analysis(
     [os.path.join(REPO, 'start_qt.py')],
@@ -119,7 +149,9 @@ a = Analysis(
         # list them so the bundle carries them.
         'keyboard',
         'pyperclip',
-    ],
+        # The lazily-imported document-translation deps, plus the
+        # Windows-only SAPI bridge (see _HIDDENIMPORTS_EXTRA above).
+    ] + _HIDDENIMPORTS_EXTRA,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -161,8 +193,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    version='E:\\QTranslate\\build\\assets\\version_info.txt',
-    icon=['E:\\QTranslate\\build\\assets\\QTranslate.ico'],
+    version=_VERSION if os.path.exists(_VERSION) else None,
+    icon=_ICON if os.path.exists(_ICON) else None,
 )
 
 coll = COLLECT(

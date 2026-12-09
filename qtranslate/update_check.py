@@ -10,13 +10,17 @@ same compare, typed result instead of exceptions. No credentials are
 sent; the request carries only a descriptive User-Agent, which the
 GitHub API requires.
 
-``APP_VERSION`` is the version this port replicates: the clean-room
-re-implementation of native QTranslate 6.10.0 (see
-``qtranslate/screens.py``, ``qtranslate/qt/main_window.py``). Releases
-are published on THIS repository (``quangdang46/QTranslate``) — checking
-the Kotlin rewrite's repo (``ahatem/qtranslate``, versioned 1.x) could
-never report an update: 6.10.0 already compares newer than every tag
-there.
+``APP_VERSION`` is THIS PORT's own version (``qtranslate.__version__``,
+the single source of truth): releases are published on this repository
+(``quangdang46/QTranslate``) and tagged ``v0.x``, so the compare must
+run against the port's version. ``NATIVE_VERSION`` is the native
+QTranslate version the port replicates (6.10.0) -- it is only a label
+for UI text that says which native version is being replicated, and
+must never be compared against release tags: a port release tagged
+``v0.1.0``/``v0.2.0`` will never compare newer than 6.10.0, so
+comparing against it reports "up to date" forever. (The analogous trap
+for the Kotlin repo's ``1.x`` tags is noted below; the same logic
+applies to this repo's ``0.x`` tags.)
 """
 from __future__ import annotations
 
@@ -28,7 +32,13 @@ import time
 import urllib.error
 import urllib.request
 
-APP_VERSION = "6.10.0"
+from qtranslate import __version__ as _PORT_VERSION
+
+# The port's own version -- what release tags are compared against.
+APP_VERSION = _PORT_VERSION
+# The native QTranslate version this port replicates. Label only: never
+# a comparison operand (see the module docstring).
+NATIVE_VERSION = "6.10.0"
 
 RELEASES_URL = ("https://api.github.com/repos/quangdang46/QTranslate/"
                 "releases/latest")
@@ -442,6 +452,11 @@ def _spawn_check(auto: bool) -> None:
             res = check_for_update()
         except Exception as exc:            # noqa: BLE001 -- belt+braces
             res = _error("the update check failed (%s)" % exc)
+        # Stamp AFTER a successful check, not before the network call:
+        # a failed check must not consume the 7-day throttle, or it is
+        # not retried until the interval elapses.
+        if res.get("status") != "error":
+            _mark_checked()
         try:
             _ensure_bridge().result.emit((res, auto))
         except Exception:                   # noqa: BLE001
@@ -457,8 +472,9 @@ def maybe_auto_check(app) -> bool:
     Call on the UI thread once the app is up (``Tray.show`` does this —
     ``app.py``'s ``main`` calls ``app.tray.show()`` right after building
     the tray). Returns True when a check was started. Silent unless an
-    update is found; the timestamp is stamped BEFORE the network call so
-    a failed check does not retry on every launch.
+    update is found; the timestamp is stamped after a successful check
+    (see ``_spawn_check``), so a failed check retries on the next launch
+    instead of waiting out the interval.
     """
     global _auto_started, _active_app
     if _auto_started:
@@ -467,7 +483,6 @@ def maybe_auto_check(app) -> bool:
         return False
     _auto_started = True
     _active_app = app
-    _mark_checked()
     _ensure_bridge()
     _spawn_check(auto=True)
     return True
