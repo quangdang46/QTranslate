@@ -813,17 +813,48 @@ class PopupWindow(QWidget):
             labels.append(q)
         return labels
 
+    def _text_margin(self) -> int:
+        """Horizontal space the result pane eats beyond its geometry.
+
+        ``lbl_text`` is a QTextEdit: its document margin (4 px each
+        side by default) narrows the text column inside the widget
+        geometry, so a width measured from the font alone wraps a line
+        earlier than ``_measure`` predicts -- the second line then
+        hides below a one-line body height (B4: the popup showed
+        "Chào buổi sáng, hôm nay bạn thế" with "nào?" cut off).
+        """
+        try:
+            return int(2 * self.lbl_text.document().documentMargin())
+        except Exception:
+            return 8
+
     # ------------------------------------------------------------- layout
     def _wanted_width(self, source: str, result: str) -> int:
-        """The width the content asks for, clamped to the reading range."""
+        """The width the content asks for, clamped to the reading range.
+
+        Measured against what actually renders: the longest result
+        line PLUS the text pane's document margin, and the header row
+        (close button + pair label + icons) -- the old code measured
+        the pair from the SOURCE text, which under-measures the pair
+        label and ignores the header entirely.
+        """
         from PySide6.QtGui import QFontMetrics
         fm = QFontMetrics(self.lbl_text.font())
         longest = max(
             [fm.horizontalAdvance(line) for line in (result or "").split("\n")]
             or [0])
+        body_need = longest + self._text_margin()
+        pair_txt = ""
+        try:
+            pair_txt = self.lbl_pair.text() or ""
+        except Exception:
+            pair_txt = ""
         pair = QFontMetrics(self.lbl_pair.font()).horizontalAdvance(
-            source or "")
-        want = max(longest, pair) + 2 * PAD + 2
+            pair_txt or (source or "")[:40])
+        n_icons = len(getattr(self, "_header", ()) or ())
+        header_need = (PAD + 16 + 4 + pair + 4
+                       + ICON_STEP * n_icons + ICON_MARGIN)
+        want = max(body_need, header_need) + 2 * PAD + 2
         return max(MIN_WIDTH, min(MAX_WIDTH, want))
 
     def _fill(self, source: str, result: str, pair: str):
@@ -842,7 +873,12 @@ class PopupWindow(QWidget):
             % self._pop_text)
         self.lbl_text.setPlainText(result or "")
         w = self._wanted_width(source, result)
-        body_h = _measure(result or "", w, self.lbl_text.font())
+        # _measure wraps at the width it is given; the result pane's
+        # document margin narrows the real text column, so measure at
+        # the effective width (B4) or a long line wraps to a second
+        # line the one-line body height then hides.
+        body_h = _measure(result or "", w - self._text_margin(),
+                          self.lbl_text.font())
         # .tmp PopupSizing caps the body at a screen fraction and scrolls
         # the rest; QTextEdit scrolls internally once body_h is capped.
         try:
@@ -862,7 +898,8 @@ class PopupWindow(QWidget):
         if self._defn_text:
             try:
                 defn_txt_h = min(
-                    _measure(self._defn_text, max(40, w - 2 * PAD),
+                    _measure(self._defn_text,
+                             max(40, w - 2 * PAD - self._text_margin()),
                              self.defn.font()), 72)
             except Exception:
                 defn_txt_h = 0
@@ -875,7 +912,8 @@ class PopupWindow(QWidget):
         if self._cmp_text:
             try:
                 cmp_txt_h = min(
-                    _measure(self._cmp_text, max(40, w - 2 * PAD),
+                    _measure(self._cmp_text,
+                             max(40, w - 2 * PAD - self._text_margin()),
                              self.compare.font()), 120)
             except Exception:
                 cmp_txt_h = 0
@@ -903,11 +941,15 @@ class PopupWindow(QWidget):
                     body_h = max(20, room)
 
         self.setFixedSize(w, h)
-        self.btn_close.setGeometry(PAD, 4, 12, 16)
-        self.lbl_pair.setGeometry(PAD + 16, 4, max(60, w - 190), 16)
-        # Right-aligned, 17px apart, 6px in from the frame.
+        # Right-aligned, 17px apart, 6px in from the frame -- computed
+        # FIRST so the pair label gets exactly the space left of the
+        # icons (B4: the old fixed `max(60, w - 190)` let the icons
+        # overlap the pair text when extensions added icons).
         n = len(self._header)
         x0 = w - ICON_MARGIN - ICON_STEP * n
+        self.btn_close.setGeometry(PAD, 4, 12, 16)
+        self.lbl_pair.setGeometry(PAD + 16, 4,
+                                  max(60, x0 - (PAD + 16) - 4), 16)
         for i, q in enumerate(self._header):
             q.setGeometry(x0 + ICON_STEP * i, 4, 16, 16)
         # The language row sits between header and body (.tmp's

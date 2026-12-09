@@ -28,10 +28,12 @@ Design, in the port's house style (lazy imports, honest False/None):
 - ``is_pressed`` answers modifier state from the pointer mask and
   other keys from the keymap, so selection capture can neutralise
   held modifiers on Linux the way it does on Windows.
-- There is deliberately no ``hook`` attribute (the ``keyboard``
-  package's raw key feed): without XRecord the Double-Ctrl gesture
-  cannot be observed, so it stays unbound rather than misfiring --
-  ``hotkeys._start_keyboard_feed`` treats a missing hook as unbound.
+- ``hook`` is the ``keyboard`` package's raw key feed, implemented
+  on XRecord: the only way to see raw Control edges system-wide on
+  X11, which the Double-Ctrl gesture rides on. The record context
+  lives on its own connection in its own thread; teardown shuts the
+  socket down (the enable loop holds the display lock while blocked
+  reading, so no other request can be sent on it).
 - ``activate_window`` is the single-instance "raise the first copy"
   half: find a top-level window by title and map/raise it.
 """
@@ -377,6 +379,135 @@ def unhook_all_hotkeys() -> None:
         srv.stop.set()
     except Exception:
         pass
+
+
+# ------------------------------------------------------- raw key feed (hook)
+class _HookEvent:
+    """One observed key edge, in the shape ``hotkeys._cb`` expects:
+    ``.name`` (``"ctrl"`` for either Control key, ``"key"`` otherwise)
+    and ``.event_type`` (``"down"`` / ``"up"``)."""
+
+    __slots__ = ("name", "event_type")
+
+    def __init__(self, name, event_type):
+        self.name = name
+        self.event_type = event_type
+
+
+def hook(callback):
+    """Register a global key observer (XRecord); return a remove().
+
+    The ``keyboard`` package's ``hook()`` contract that
+    ``qt/hotkeys.py``'s Double-Ctrl feed expects: ``hook(cb)`` starts
+    observing immediately and returns a remove() callable; the
+    callback gets objects with ``.name`` and ``.event_type``. XRecord
+    is the only way to see raw Control edges system-wide on X11 --
+    XGrabKey reports completed chords only -- so this is what the
+    Double-Ctrl gesture rides on.
+
+    The record context lives on a DEDICATED display connection in its
+    own thread: ``record_enable_context`` blocks reading replies, and
+    while it does the connection's lock is held, so no other request
+    (not even RecordDisableContext, and not close()) can be sent on
+    it. Teardown therefore shuts the socket down, which python-xlib
+    turns into ConnectionClosedError in the reader thread (proven
+    live under Xvfb: the thread exits within a second of shutdown).
+
+    Raises RuntimeError when XRecord is unavailable or the context
+    does not start streaming within 2 s -- a feed that silently
+    never fires is worse than an honestly unbound gesture.
+    """
+    import socket as _socket
+    from Xlib import X as _X
+    from Xlib.ext import record as _record
+    from Xlib.protocol import rq as _rq
+
+    try:
+        disp = _open_display()
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("cannot open X display: %s" % exc)
+    if not disp.has_extension("RECORD"):
+        try:
+            disp.close()
+        except Exception:
+            pass
+        raise RuntimeError("XRecord extension is not available")
+    ctx = disp.record_create_context(
+        0, [_record.AllClients],
+        [{"core_requests": (0, 0), "core_replies": (0, 0),
+          "ext_requests": (0, 0, 0, 0), "ext_replies": (0, 0, 0, 0),
+          "delivered_events": (0, 0),
+          "device_events": (_X.KeyPress, _X.KeyRelease),
+          "errors": (0, 0), "client_started": False,
+          "client_died": False}])
+    ready = threading.Event()
+    stopped = threading.Event()
+
+    def _handler(reply):
+        if reply.category == _record.StartOfData:
+            ready.set()
+        if reply.category != _record.FromServer:
+            return
+        data = reply.data
+        try:
+            while data:
+                # parse_binary_value wants the LOW-level protocol
+                # display (which owns event_classes), not the
+                # high-level Display.
+                event, data = _rq.EventField(None).parse_binary_value(
+                    data, disp.display, None, None)
+                if event.type == _X.KeyPress:
+                    etype = "down"
+                elif event.type == _X.KeyRelease:
+                    etype = "up"
+                else:
+                    continue
+                try:
+                    keysym = disp.keycode_to_keysym(event.detail, 0)
+                except Exception:
+                    keysym = 0
+                # keysym_to_string() has no entry for the Control keys
+                # in this python-xlib; compare the value directly
+                # (0xffe3 Control_L, 0xffe4 Control_R).
+                name = "ctrl" if keysym in (0xFFE3, 0xFFE4) else "key"
+                try:
+                    callback(_HookEvent(name, etype))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _run():
+        try:
+            disp.record_enable_context(ctx, _handler)
+        except Exception:
+            pass
+        finally:
+            stopped.set()
+            try:
+                disp.close()
+            except Exception:
+                pass
+
+    def remove():
+        try:
+            disp.display.socket.shutdown(_socket.SHUT_RDWR)
+        except Exception:
+            pass
+        stopped.wait(2.0)
+        try:
+            disp.close()
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_run,
+                              name="qtranslate-xrecord",
+                              daemon=True)
+    thread.start()
+    if not ready.wait(2.0):
+        remove()
+        raise RuntimeError("XRecord context did not start streaming")
+    return remove
 
 
 # ------------------------------------------------------------ key synthesis

@@ -211,6 +211,28 @@ def search(word: str, exact: bool = True, services=None, target: str = "vi",
         if frag:
             cards.append((key, key, frag[:8000]))
 
+    if not cards and services is not None and len(names) == 1:
+        # A single-service lookup that returns nothing must not end
+        # the dictionary dead -- the old default (Google Search) did
+        # exactly that for "hello" while Oxford answered in 2.2 s.
+        # Fan out once to the remaining ENABLED dictionaries; a caller
+        # that asked for the full set already tried them all, and a
+        # multi-service caller chose its own scope.
+        rest = [k for k in _RG.DICTS
+                if k not in names
+                and (enabled_keys is None or k in enabled_keys)]
+        rest += [k for k in ext if k not in names]
+        for key in rest:
+            fn = ext.get(key) or _RG.DICTS.get(key)
+            if fn is None:
+                continue
+            try:
+                frag = fn(word, dsl, target)
+            except Exception:
+                continue
+            if frag:
+                cards.append((key, key, frag[:8000]))
+
     summary = "\n\n".join("===== %s =====\n%s" % (t, f[:800])
                           for _k, t, f in cards)
     if not summary:

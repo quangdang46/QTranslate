@@ -296,6 +296,22 @@ class QtApp:
         from qtranslate import notify as _N
         _N.notify(severity, title, body, code=code, source=source)
 
+    def _status_message(self, text, severity="info"):
+        """Show one line in the main window's status bar.
+
+        MainWindow is NOT a QMainWindow -- it has no ``statusBar()``
+        method, only a custom ``statusbar`` widget fed by the notify
+        bus. The old ``win.statusBar().showMessage(...)`` calls raised
+        AttributeError (swallowed by try/except), so every status-bar
+        notice -- hotkey warnings, provider substitution, tray
+        warnings -- silently never displayed. Posting to the bus is
+        the working surface: the bar shows the latest notification.
+        """
+        try:
+            self.notify(severity, "", text)
+        except Exception:
+            pass
+
     def _on_ui(self, fn):
         """Run ``fn`` on the UI thread.
 
@@ -604,6 +620,13 @@ class QtApp:
             except Exception:
                 pass
         self._last_src_text = text or ""
+        # B3: the answer may have come from a fallback provider -- say
+        # so in the status bar instead of letting the strip's highlight
+        # impersonate the requested service.
+        try:
+            self._note_provider_substitution(res)
+        except Exception:
+            pass
         # The result string can carry the back-translation marker --
         # downstream consumers (extra output, inline gloss) judge the
         # visible translation only.
@@ -1399,6 +1422,21 @@ class QtApp:
             # either way the target must stay a concrete language.
             code = self._default_target_code()
         self.target = code
+        # B8: the combo must follow the model -- a programmatic target
+        # change used to leave cmb_tgt showing the old language, so the
+        # UI lied about the active target. Same blockSignals/findText/
+        # setCurrentText pattern _show_main_result uses for rule targets.
+        try:
+            win = getattr(self, "win", None)
+            cmb = getattr(win, "cmb_tgt", None) if win is not None else None
+            if cmb is not None:
+                disp = self._display(code)
+                cmb.blockSignals(True)
+                if cmb.findText(disp) >= 0:
+                    cmb.setCurrentText(disp)
+                cmb.blockSignals(False)
+        except Exception:
+            pass
         try:
             self._persist_language()
         except Exception:
@@ -1900,7 +1938,20 @@ class QtApp:
             "Copy Image": _copy_image,
             "Save Image": _save_image,
         })
-        picker._picked = lambda r: None if r is None else _picked(r)
+        # B12: keep the overlay alive -- the local was the only
+        # reference, so the picker was garbage-collected the moment
+        # open_ocr returned and Text recognition never appeared.
+        # The reference is cleared the moment the pick finishes (or
+        # is cancelled) so a spent overlay cannot linger.
+        self._picker = picker
+
+        def _finish(r):
+            self._picker = None
+            if r is None:
+                return None
+            return _picked(r)
+
+        picker._picked = _finish
 
     def _ocr_settings(self):
         """(api_key, google-lang-code) for the OCR service, shared by
@@ -2004,8 +2055,21 @@ class QtApp:
 
     def set_hotkeys_enabled(self, on):
         """The tray's checkable item: the hotkeys are UNREGISTERED and
-        the setting is written, the way native's does it."""
+        the setting is written, the way native's does it.
+
+        B11: the setting is persisted BEFORE install() runs --
+        install() early-returns [] while the stored EnableHotKeys is
+        still False, so toggling off then on used to leave Ctrl+Q
+        unbound for the rest of the session.
+        """
         self.hotkeys_on = bool(on)
+        config, _engine, _registry = self._core()
+        try:
+            cfg = config.load()
+            cfg.setdefault("HotKeys", {})["EnableHotKeys"] = bool(on)
+            config.save(cfg)
+        except Exception:
+            pass
         try:
             from .hotkeys import uninstall
             uninstall()
@@ -2024,13 +2088,6 @@ class QtApp:
                 self._warn_hotkeys_missing()
             except Exception:
                 pass
-        config, _engine, _registry = self._core()
-        try:
-            cfg = config.load()
-            cfg.setdefault("HotKeys", {})["EnableHotKeys"] = bool(on)
-            config.save(cfg)
-        except Exception:
-            pass
 
     # ------------------------------------------------------- the mouse mode
     def set_mouse_mode(self, mode):
@@ -2522,7 +2579,14 @@ class QtApp:
                 except Exception:
                     return ""
             contents["EditSource"] = _clip(getattr(win, "src", None))
-            contents["EditTranslation"] = _clip(getattr(win, "out", None))
+            # B2: never persist a provider failure string as the saved
+            # translation -- otherwise the next launch greets the user
+            # with "No data returned…" before they typed anything, even
+            # though no translation was ever requested this run.
+            _trans = _clip(getattr(win, "out", None))
+            if _trans.startswith("No data returned"):
+                _trans = ""
+            contents["EditTranslation"] = _trans
             # EditBackTranslation belongs to the "back" extra mode --
             # in the AI modes the pane holds a derived summary/rewrite
             # that must not be persisted as a back-translation.
@@ -2552,6 +2616,11 @@ class QtApp:
                 return
             if src:
                 win.src.setPlainText(src)
+            # B2: a failure string persisted by an older build must not
+            # be restored as the greeting -- drop it (the source pane
+            # still restores, so nothing the user typed is lost).
+            if trans.startswith("No data returned"):
+                trans = ""
             if trans or back:
                 win.out.setPlainText(trans)
                 try:
@@ -2759,6 +2828,26 @@ class QtApp:
 
     # ------------------------------------------------------- the hotkeys
     def _clipboard_text(self) -> str:
+        """Clipboard text for the UI-thread hotkey paths (B1).
+
+        Qt clipboard FIRST: same-process, no subprocess, so it cannot
+        deadlock when this app itself owns the clipboard -- pyperclip's
+        xclip helper waits for the selection owner to answer, and when
+        the owner IS this app on the blocked UI thread the whole app
+        freezes (faulthandler proof: UI thread stuck in
+        ``pyperclip.paste() -> paste_xclip -> subprocess.communicate``).
+        pyperclip only when there is no QApplication. Worker-thread
+        callers use ``clipboard.read_text()`` instead (Qt objects are
+        not thread-safe; from a worker the UI thread stays free to
+        serve the X11 request, so pyperclip cannot deadlock there).
+        """
+        try:
+            from qtranslate import clipboard as _cb
+            from PySide6.QtWidgets import QApplication
+            if QApplication.instance() is not None:
+                return _cb.read_text_qt().strip()
+        except Exception:
+            pass
         try:
             import pyperclip
             return (pyperclip.paste() or "").strip()
@@ -3036,6 +3125,43 @@ class QtApp:
         except Exception:
             pass
 
+    def _note_provider_substitution(self, res) -> None:
+        """B3: say so when the answer came from another provider.
+
+        The engine falls back silently (MyMemory 429s, Yandex is slow,
+        and the user gets Google's text under a MyMemory label after
+        8-9 s). When ``res.provider_used`` differs from the selected
+        service, put the real provider in the status bar instead of
+        letting the UI impersonate the requested one.
+        """
+        try:
+            actual = getattr(res, "provider_used", "") or ""
+            if not getattr(res, "ok", False) or not actual:
+                return
+            if actual == self.service:
+                return
+            msg = ("Translated by %s — %s failed, fell back."
+                   % (self.service_display(actual),
+                      self.service_display(self.service)))
+            _dbg("provider substitution: " + msg)
+            self._status_message(msg)
+        except Exception:
+            pass
+
+    def _note_translation_failure(self, res) -> None:
+        """B2: report an instant-translation failure in the status bar.
+
+        The failure string itself must not land in the output pane
+        (see ``MainWindow._instant_done``); the status bar carries the
+        classified reason instead.
+        """
+        try:
+            msg = self._failure_text(res)
+            _dbg("instant translation failed: " + msg)
+            self._status_message(msg, "warning")
+        except Exception:
+            pass
+
     def _failure_text(self, res) -> str:
         """One user-readable line saying WHY a translation failed.
 
@@ -3118,9 +3244,7 @@ class QtApp:
         except Exception:
             pass
         try:
-            win = getattr(self, "win", None)
-            if win is not None:
-                win.statusBar().showMessage(msg, 10000)
+            self._status_message(msg, "warning")
         except Exception:
             pass
         try:
@@ -3886,14 +4010,34 @@ def main(argv=None):
         app.win.show()
     # The tray: native is a tray app, and its tray menu is the real
     # taskbar menu (the spec's rule 6 -- Qt draws it, not us).
+    # B9: Qt reports isVisible()=True even when no tray host exists,
+    # so check availability explicitly -- and say so once in the
+    # status bar when there is no tray, since the mouse-mode and
+    # hotkey toggles then live only in the main window's menu.
+    _tray_missing = False
     try:
         from .tray import Tray
         app.tray = Tray(app)
         app.tray.show()
+        try:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                _tray_missing = True
+        except Exception:
+            pass
     except Exception:
         # A machine with no system tray must not stop the app from
         # starting; the main window is the whole of the UI then.
         app.tray = None
+        _tray_missing = True
+    if _tray_missing:
+        try:
+            app._status_message(
+                "System tray is not available on this desktop — "
+                "mouse mode and hotkey toggles are in the main "
+                "window menu.", "warning")
+        except Exception:
+            pass
     # The mouse-mode capture hook: native's mouse selection. It is
     # live only when the mode that needs it is on.
     app._sync_mouse_hook()

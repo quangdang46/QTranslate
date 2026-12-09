@@ -229,7 +229,7 @@ def check_for_update(timeout: int = TIMEOUT_SECONDS,
 
     Returns a dict::
 
-        {"status": "update" | "current" | "error",
+        {"status": "update" | "current" | "no-releases" | "error",
          "version": latest tag (e.g. "v1.5.0"),
          "notes":   release notes body (may be ""),
          "url":     release page URL,
@@ -259,6 +259,14 @@ def check_for_update(timeout: int = TIMEOUT_SECONDS,
         with _common.http_open(req) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            # GitHub answers 404 when the repo has never published a
+            # release -- that is not a broken update server, it is "no
+            # releases yet". Report it as its own status so the dialog
+            # says so instead of scaring the user with a failure.
+            return {"status": "no-releases", "error": "",
+                    "version": "", "notes": "",
+                    "url": "", "download_url": ""}
         return _error("the update server answered HTTP %d" % exc.code)
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
@@ -409,6 +417,11 @@ def show_update_result(app, res: dict) -> None:
         QMessageBox.information(
             parent, "Updates",
             "QTranslate %s is up to date." % APP_VERSION)
+    elif status == "no-releases":
+        QMessageBox.information(
+            parent, "Updates",
+            "No releases have been published for QTranslate yet, so "
+            "there is nothing to update to.")
     else:
         QMessageBox.warning(
             parent, "Updates",

@@ -160,22 +160,25 @@ class ServicesPage(OptionsBase):
         # ---- Service presets (.tmp ServicesPanel preset row) --------
         # Port-owned: a named bundle of {translator, comparison set}.
         # Picking one applies it to the running app immediately.
-        label(self, 167, 322, "Service presets", color=HEADING, size=12)
-        hline(self, 322, 470, 608, HEADING_LINE)
+        # B7: this row sat at y=322, inside the dictionary buttons'
+        # 308..331 span -- the label drew on top of the buttons. It
+        # now starts at 340, clear of the buttons (which end at 331).
+        label(self, 167, 340, "Service presets", color=HEADING, size=12)
+        hline(self, 340, 470, 608, HEADING_LINE)
         self._preset_names = _preset_names()
         self._preset_combo = combo(
-            self, 167, 340, 230, "", values=self._preset_names or [""])
+            self, 167, 358, 230, "", values=self._preset_names or [""])
         self._preset_combo.setEnabled(bool(self._preset_names))
         self._preset_combo.activated.connect(
             lambda _i: _apply_preset(self))
-        self.btn_pnew = button(self, 405, 339, 70, "New", shadow=True)
+        self.btn_pnew = button(self, 405, 357, 70, "New", shadow=True)
         self.btn_pnew.clicked.connect(lambda: _preset_new(self))
-        self.btn_ren = button(self, 480, 339, 70, "Rename", shadow=True)
+        self.btn_ren = button(self, 480, 357, 70, "Rename", shadow=True)
         self.btn_ren.clicked.connect(lambda: _preset_rename(self))
-        self.btn_pdel = button(self, 555, 339, 70, "Delete", shadow=True)
+        self.btn_pdel = button(self, 555, 357, 70, "Delete", shadow=True)
         self.btn_pdel.clicked.connect(lambda: _preset_delete(self))
         hint = label(
-            self, 167, 368,
+            self, 167, 386,
             "A preset saves the translator and comparison services; "
             "choosing one switches the app to it.", color=DIM)
         hint.setWordWrap(True)

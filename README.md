@@ -56,12 +56,21 @@ python -I start_qt.py        # run from the repo root
   Privacy & Security → Accessibility). System `python3` typically
   lacks `_tkinter`, which only matters for the kept reference
   renderer (`qtranslate/screens.py`), not the app itself.
-- **Linux:** PySide6 wheels bundle Qt, but a minimal install may still
-  need system libraries (e.g. `libGL`, `libxcb-*`, `libxkbcommon` on
-  Debian/Ubuntu: `sudo apt install libgl1 libxcb-xinerama0
-  libxkbcommon0`). The main window runs; global hotkeys and Ctrl+Q
-  selection capture are **not yet implemented on Linux**, and
-  single-instance is a no-op there. X11 is the tested session type.
+- **Linux:** PySide6 wheels bundle Qt, but a minimal install still
+  needs system libraries, or `start_qt.py` dies at import with
+  `ImportError: libEGL.so.1` / "Could not load the Qt platform plugin
+  xcb". Install them first:
+  ```bash
+  sudo bash tools/install-linux-deps.sh
+  # (or: sudo apt install libegl1 libgl1 libxkbcommon0
+  #  libxkbcommon-x11-0 libxcb-cursor0 libdbus-1-3 xclip)
+  ```
+  Global hotkeys and Ctrl+Q selection capture work on **X11** (via
+  python-xlib, installed from `requirements.txt` on Linux);
+  **Wayland is not supported** — the X11 backend has no Wayland path
+  yet (see issue #18). X11 is the tested session type; on a desktop
+  without a system tray, the tray-only toggles (mouse mode, hotkeys)
+  are mirrored in the main window menu.
 
 ## Quick start
 
