@@ -24,22 +24,62 @@ class ClipboardBusyError(RuntimeError):
 
 
 def write_text(text) -> bool:
-    """Write text to the clipboard; True on success (native FUN_0043BE56)."""
+    """Write text to the clipboard; True on success (native FUN_0043BE56).
+
+    pyperclip first; on Linux, when pyperclip has no backend (no
+    xclip/xsel), the Qt clipboard is the fallback -- the running app
+    always has a QApplication, so this is the path that actually
+    works on a stock Linux desktop.
+    """
     try:
         import pyperclip
         pyperclip.copy("" if text is None else str(text))
+        return True
+    except Exception:
+        pass
+    try:
+        cb = _qt_clipboard()
+        if cb is None:
+            return False
+        cb.setText("" if text is None else str(text))
         return True
     except Exception:
         return False
 
 
 def read_text() -> str:
-    """Read the clipboard as text; "" when unavailable/empty."""
+    """Read the clipboard as text; "" when unavailable/empty.
+
+    pyperclip first, Qt clipboard fallback on Linux (see write_text).
+    """
     try:
         import pyperclip
         return pyperclip.paste() or ""
     except Exception:
+        pass
+    try:
+        cb = _qt_clipboard()
+        if cb is None:
+            return ""
+        return cb.text() or ""
+    except Exception:
         return ""
+
+
+def _qt_clipboard():
+    """The running app's ``QClipboard``, or None without a QApplication.
+
+    Lazy import: this module is core and must stay importable where
+    PySide6 is absent (headless tests, the ``keyboard``-only paths).
+    """
+    try:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            return None
+        return app.clipboard()
+    except Exception:
+        return None
 
 
 def sequence() -> int:
@@ -91,7 +131,13 @@ def signature():
         import zlib
         text = pyperclip.paste()
     except Exception:
-        return None
+        text = None
+        try:
+            cb = _qt_clipboard()
+            if cb is not None:
+                text = cb.text()
+        except Exception:
+            text = None
     if text is None:
         return None
     return zlib.crc32(str(text).encode("utf-8", "replace"))
@@ -113,10 +159,17 @@ def snapshot():
     registered clipboard format, the raw bytes behind each HGLOBAL --
     restored format-for-format through ``SetClipboardData`` (a text-only
     restore would silently destroy images/files/rich text, so this
-    copies every format ``EnumClipboardFormats`` reports). Returns None
-    only when the platform has no faithful snapshot or the clipboard
-    could not be opened; callers treat None as "do not restore" rather
-    than risk destroying content they cannot put back.
+    copies every format ``EnumClipboardFormats`` reports). Linux: the
+    Qt clipboard holds text only, so the snapshot is the text plus a
+    content hash (the same hash ``signature()`` returns, which doubles
+    as the sequence/signature the capture poll needs on a platform
+    with no generation counter). A text-only snapshot cannot restore
+    a non-text clipboard faithfully, so it is used only when the
+    clipboard actually holds text -- otherwise None, and callers fail
+    closed rather than destroying content they cannot put back.
+    Returns None only when the platform has no faithful snapshot or
+    the clipboard could not be opened; callers treat None as "do not
+    restore" rather than risk destroying content they cannot put back.
     """
     try:
         import sys
@@ -124,6 +177,8 @@ def snapshot():
             return _darwin_snapshot()
         if sys.platform == "win32":
             return _win_snapshot()
+        if sys.platform.startswith("linux"):
+            return _linux_snapshot()
     except Exception:
         return None
     return None
@@ -146,6 +201,8 @@ def restore(token) -> bool:
             return _darwin_restore(token)
         if sys.platform == "win32":
             return _win_restore(token)
+        if sys.platform.startswith("linux"):
+            return _linux_restore(token)
     except ClipboardBusyError:
         raise
     except Exception:
@@ -214,6 +271,56 @@ def _darwin_change_count() -> int:
     msg.restype = ctypes.c_long
     msg.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     return int(msg(pb, lib.sel_registerName(b"changeCount")))
+
+
+# --- Linux snapshot/restore (Qt clipboard, text + content hash) -------
+#
+# X11 has no generation counter and no multi-format snapshot API in
+# this codebase's reach, so the Linux token is ("linux-qt", text, crc).
+# The hash is the same content signature the capture poll uses as its
+# change monitor (selection.py's "sig-unchanged" path). A clipboard
+# holding non-text data (image, files) has no faithful text snapshot:
+# snapshot() returns None there and the capture fails closed instead
+# of destroying content it cannot put back. An empty clipboard
+# snapshots as ("linux-qt", "", crc-of-empty) -- restoring it clears
+# the clipboard, which IS the faithful restore.
+
+def _linux_snapshot():
+    """``("linux-qt", text, crc32)`` for a text clipboard, else None."""
+    import zlib
+    cb = _qt_clipboard()
+    if cb is None:
+        return None
+    try:
+        mime = cb.mimeData()
+        if mime is not None and not mime.hasText():
+            # Non-text content (image, URLs, files): no faithful
+            # text-only snapshot exists -- fail closed. An EMPTY
+            # clipboard has no text either, but it snapshots faithfully
+            # as ("linux-qt", "", crc-of-empty) -- returning None here
+            # made Ctrl+Q fail with "snapshot-failed" on the normal
+            # first-use case where the clipboard is empty.
+            try:
+                if mime.hasImage() or mime.hasUrls():
+                    return None
+            except Exception:
+                pass
+        text = cb.text() or ""
+    except Exception:
+        return None
+    return ("linux-qt", text,
+            zlib.crc32(text.encode("utf-8", "replace")))
+
+
+def _linux_restore(token) -> bool:
+    """Put a ``_linux_snapshot`` token back; False for a foreign token."""
+    try:
+        kind, text, _sig = token
+    except Exception:
+        return False
+    if kind != "linux-qt":
+        return False
+    return bool(write_text(text))
 
 
 # --- Windows snapshot/restore (pure ctypes, no pywin32 dependency) ------
