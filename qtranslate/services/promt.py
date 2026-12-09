@@ -320,5 +320,15 @@ def _translate_response(resp: dict) -> tuple:
         if resp.get("to"):
             tl_idx = language_from_code(resp["to"], SUPPORTED_LANGS)
     elif resp and resp.get("error"):
-        b = resp["error"]
+        # Fail CLOSED (parity audit §3.2a/§5 P0-6): the old code returned
+        # the provider's error string ("service temporarily
+        # unavailable") as the translation text, so the user was shown
+        # an error message presented as a translation. Raise like
+        # reverso does; the router records it and falls back.
+        raise RuntimeError(
+            "Promt translate failed: %s" % (resp["error"],))
+    if not b.strip():
+        raise RuntimeError(
+            "Promt translate returned no text; the provider did not "
+            "answer.")
     return b, sl_idx, tl_idx

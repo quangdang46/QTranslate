@@ -213,6 +213,15 @@ def translate(text: str, sl="auto", tl: str = "en", gtk: str = "0.0",
             cookie = cookie or _s.get("cookie", "")
         except Exception:
             pass
+    if gtk == "0.0" or not token:
+        # Fail CLOSED (parity audit §3.2a/§5 P0-6): the old code fell
+        # through and POSTed with the 0.0 seed / empty token after a
+        # silently failed scrape, so Baidu answered errno 1022 and the
+        # empty trans_result below came back as a silent "" success.
+        # Without a live page session there is no request worth sending.
+        raise RuntimeError(
+            "Baidu translate needs a live page session (gtk/token "
+            "could not be scraped); the provider cannot answer.")
     body = ("query={}&from={}&to={}&simple_means_flag=3&sign={}&token={}"
             .format(query, sl_code, tl_code, sign(text, gtk), token))
     headers = split_headers(post_header())
@@ -227,7 +236,9 @@ def translate(text: str, sl="auto", tl: str = "en", gtk: str = "0.0",
 def _translate_response(obj: dict) -> str:
     b = ""
     if not obj:
-        return b
+        # No response at all is a provider failure, not an empty
+        # translation (parity audit §3.2a/§5 P0-6; reverso pattern).
+        raise RuntimeError("Baidu translate returned no data.")
     trans = (obj.get("trans_result") or {}).get("data", [])
     if trans:
         for item in trans:
@@ -252,6 +263,15 @@ def _translate_response(obj: dict) -> str:
                     for h in (mean.get("cont") or {}):
                         b += h
                     b += NL
+    if not b.strip():
+        # An empty trans_result with no dictionary content is a failed
+        # request, not an empty translation (parity audit §3.2a/§5 P0-6).
+        # Baidu reports auth/session failures as errno (1022 without a
+        # live session token); surface it instead of a silent "".
+        errno = obj.get("errno", obj.get("error_code"))
+        detail = (" (errno %s)" % errno) if errno is not None else ""
+        raise RuntimeError(
+            "Baidu translate returned no translation%s." % detail)
     return b
 
 

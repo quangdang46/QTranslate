@@ -161,10 +161,12 @@ _VISION_LANG = {
 
 def _macos_vision_ocr(image_bytes: bytes, lang: str = "eng") -> str | None:
     """Offline OCR through macOS Vision (the .tmp system-ocr plugin's
-    macOS half). Returns the recognized text, or None when Vision is
-    unavailable or finds nothing -- callers then fall back to the
-    cloud endpoint. Runs entirely on-device: no screenshot leaves the
-    machine when this path answers."""
+    macOS half). Returns the recognized text, "" when Vision ran but
+    found no text, or None when Vision is unavailable or failed --
+    callers fall back to the next backend on None, and treat "" as "ran,
+    found nothing" (ocr_text needs the distinction so a blank image is
+    not reported as a failed OCR run). Runs entirely on-device: no
+    screenshot leaves the machine when this path answers."""
     try:
         import Vision
         from Foundation import NSData
@@ -187,8 +189,7 @@ def _macos_vision_ocr(image_bytes: bytes, lang: str = "eng") -> str | None:
             cands = obs.topCandidates_(1) or []
             if cands:
                 lines.append(str(cands[0].string()))
-        text = "\n".join(lines).strip()
-        return text or None
+        return "\n".join(lines).strip()
     except Exception:
         return None
 
@@ -198,7 +199,8 @@ def _tesseract_ocr(image_bytes: bytes, lang: str = "eng") -> str | None:
     system-services LinuxTesseractBackend (and the Windows fallback
     path) equivalent. Used when the platform's native recognizer is
     absent or finds nothing; returns None when tesseract is not
-    installed so the caller falls through to the cloud endpoint."""
+    installed or the run fails, and "" when it ran but found no text
+    (so ocr_text can tell a blank image from a failed OCR run)."""
     import shutil
     import subprocess
     exe = shutil.which("tesseract")
@@ -215,21 +217,31 @@ def _tesseract_ocr(image_bytes: bytes, lang: str = "eng") -> str | None:
         return None
     if proc.returncode != 0:
         return None
-    text = proc.stdout.decode("utf-8", "replace").strip()
-    return text or None
+    return proc.stdout.decode("utf-8", "replace").strip()
 
 
 def _offline_ocr(image_bytes: bytes, lang: str = "eng") -> str | None:
     """Platform offline recognizer chain: macOS Vision first (native,
     best quality), then the tesseract CLI when installed -- the same
     role LinuxTesseractBackend plays upstream. On Linux there is no
-    platform-gated recognizer, so tesseract is the whole chain."""
+    platform-gated recognizer, so tesseract is the whole chain. A
+    backend that ran but found nothing ("") does not stop the chain --
+    the next backend still gets a try -- but it does mark the run as
+    "ran", so a blank image yields "" rather than None (unavailable)."""
     import sys
+    ran = False
     if sys.platform == "darwin":
         out = _macos_vision_ocr(image_bytes, lang)
-        if out is not None:
+        if out:
             return out
-    return _tesseract_ocr(image_bytes, lang)
+        if out == "":
+            ran = True
+    out = _tesseract_ocr(image_bytes, lang)
+    if out:
+        return out
+    if out == "":
+        ran = True
+    return "" if ran else None
 
 
 # .tmp ServiceRole.OCR selections, reduced to the backends this port
@@ -270,21 +282,29 @@ def _ocr_stage(name, image_bytes, lang, api_key):
         # plugins/google-services GoogleOCRService: Cloud Vision
         # TEXT_DETECTION, gated on General.GoogleVisionApiKey like the
         # Kotlin plugin's conditional service registration.
+        # extract_text returns None on any failure (no key included)
+        # and ("", lang) when it ran but found no text -- the two must
+        # stay distinct, or an unkeyed install would count as "ran,
+        # found nothing" and mask a fully failed OCR run.
         try:
             from qtranslate.services import google_vision as _GV
             res = _GV.extract_text(image_bytes, lang)
-            return res[0] if res else ""
+            if res is None:
+                return None
+            return res[0] or ""
         except Exception:
             return None
     if name == "ai":
         # ai-services AIVisionOcrService port: last in the default
         # order; raises before any network I/O while AI settings are
-        # unconfigured, so an unconfigured install costs nothing.
+        # unconfigured, so an unconfigured install costs nothing. A
+        # failure here is "unavailable" (None), not "ran, found
+        # nothing" ("") -- returning "" would mask a fully failed run.
         try:
             from qtranslate.services import ai_translate as _AI
             return (_AI.vision_ocr(image_bytes, lang).get("text") or "")
         except Exception:
-            return ""
+            return None
     return None
 
 
@@ -297,18 +317,31 @@ def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
     then Google Cloud Vision (when keyed), then the AI vision model
     as a last resort. ``General.PreferredServices.ocr`` promotes one
     stage to the front; an earlier hit skips every later, more
-    expensive stage."""
+    expensive stage.
+
+    Fail CLOSED (parity audit §3.2a/§5 P0-6): when every stage failed
+    or was unavailable this used to return "", indistinguishable from
+    "the image contains no text". It now raises RuntimeError, so the
+    app can show an OCR error instead of an empty result. "" is
+    returned only when at least one stage ran and found no text."""
     ext = _extension_ocr(image_bytes, lang, api_key)
     if ext is not None:
         return ext
     pref = _preferred_ocr()
     order = ([pref] if pref else []) + [s for s in _OCR_STAGES
                                       if s != pref]
+    ran = False
     for stage in order:
         out = _ocr_stage(stage, image_bytes, lang, api_key)
         if out:
             return out
-    return ""
+        if out == "":
+            ran = True
+    if ran:
+        return ""
+    raise RuntimeError(
+        "OCR failed: no backend could read the image (every stage "
+        "was unavailable or failed).")
 
 
 if __name__ == "__main__":

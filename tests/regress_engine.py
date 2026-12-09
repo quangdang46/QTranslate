@@ -121,12 +121,52 @@ finally:
     RG._ROUTER_SINGLETON = _orig_singleton
 
 # --- 6. native error string on total failure ---------------------------
+# Wave A (parity audit §2.2/§5 P0-1): total failure used to report
+# ok=True -- the fail-open Result carried provider_used=service, so the
+# failure string was displayed as a translation. The text stays the
+# native no-data string (callers and the reliability suite pin it), but
+# the Result must now be a FAILED one: ok False, provider_used "", and
+# the failure recorded in .failures.
 _patch({k: _mk(k, fail=True) for k in _orig})
 try:
     res3 = E.translate("google", "hello", "vi", src="en")
     ck("total failure yields the native no-data string",
        "No data returned" in res3.text, repr(res3.text))
+    ck("total failure is not ok",
+       not res3.ok, repr(res3))
+    ck("total failure names no provider",
+       res3.provider_used == "", repr(res3.provider_used))
+    ck("total failure records the per-provider failures",
+       len(res3.failures) >= 1, repr(res3.failures))
 finally:
+    _patch(_orig)
+    RG._ROUTER_SINGLETON = _orig_singleton
+
+# --- 6b. no-router fallback path fails closed too -----------------------
+# When the reliability layer fails to import, engine falls back to a
+# bare provider call; a provider that answers "" there must produce the
+# same failed Result (provider_used ""), not a success.
+_orig_build_router = RG.build_router
+
+
+def _boom_router(sink=None):
+    raise RuntimeError("reliability layer unavailable")
+
+
+RG.build_router = _boom_router
+_patch({k: _mk(k, fail=True) for k in _orig})
+try:
+    res4 = E.translate("google", "hello", "vi", src="en")
+    ck("no-router fallback on empty answer is not ok",
+       not res4.ok, repr(res4))
+    ck("no-router fallback names no provider",
+       res4.provider_used == "", repr(res4.provider_used))
+    ck("no-router fallback keeps the native no-data string",
+       "No data returned" in res4.text, repr(res4.text))
+    ck("no-router fallback records the failure",
+       len(res4.failures) >= 1, repr(res4.failures))
+finally:
+    RG.build_router = _orig_build_router
     _patch(_orig)
     RG._ROUTER_SINGLETON = _orig_singleton
 
