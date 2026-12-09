@@ -1,3 +1,37 @@
+# Live verification results (2026-12-09 — supersedes the 31/31 of 2026-11-08)
+
+**Do not quote "31/31 live" any more.** A fresh live sweep on 2026-12-09
+(system Python 3.12, Linux VM, 1–3 requests per provider, full report in
+`~/workspace/qtranslate-audit/REPORT-live-providers.md`) found the core
+Ctrl+Q path alive but several legs dead or degraded since 2026-11-08:
+
+- **Core translate EN↔VI live now:** Google ("Hello world" → "Xin chào thế
+  giới", 2.6 s), DeepL keyless web JSON-RPC (0.9–2.1 s), Bing
+  (`session.bing_translate`, 2.3 s), Yandex `srv=android` (2.7 s). TTS also
+  live: Google TTS and Naver TTS download real MP3s (ffprobe-verified).
+- **Detect broke:** Google `detect_code` → **HTTP 400**; Yandex `detect` →
+  **-1 (UNKNOWN)** on both legs (translate on the same host still works).
+  Do not fix the detect code in this round without knowing the cause —
+  tracked as an issue; the README table now marks both Detect ❌.
+- **Dead / walled now:** MyMemory **HTTP 429** (curl confirms in 1.6 s;
+  the in-process call burns ~60 s of retries first), Mozhi **timeout**,
+  PROMT **session scrape timeout 45.7 s** (worse than the old
+  "temporarily unavailable").
+- **Flaky, not solid-live:** Naver — 2× 45 s timeouts + 1 empty result on
+  the first sweep, all OK on re-probe. Google spell/dict flap with per-IP
+  429 (`google_spell` None then recovered; `google_dict.lookup` `""` on
+  two probes).
+- **WordReference is an empty pass:** returns a 357-char fragment with no
+  entry, but `tests/live_providers.py` scores it LIVE-OK because it only
+  checks `bool(out)`. Same class of hole as `google_dict.lookup` returning
+  `""`. The live suite needs content assertions (tracked issue), and a
+  429 should fail fast instead of burning ~60 s of retries
+  (circuit-breaker, tracked issue).
+- Unchanged from 2026-11-08: Baidu translate token-walled (`""`),
+  `reverso.lookup` empty, Lingvo server timeout, Reverso free endpoint
+  403/echo-flapping (while `services/reverso.py` translate works),
+  Yandex Web slow but live (16.9 s), Youdao live but noisy (~30 alt lines).
+
 # Live verification results (2026-11-08, sweep extended to 31 checks)
 
 **Re-run note (later same day):** one sweep came back 29/31 --
