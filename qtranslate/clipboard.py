@@ -293,16 +293,18 @@ def _linux_snapshot():
         return None
     try:
         mime = cb.mimeData()
-        has_text = bool(mime is not None and mime.hasText())
-        if mime is not None and not has_text:
+        if mime is not None and not mime.hasText():
             # Non-text content (image, URLs, files): no faithful
-            # text-only snapshot exists -- fail closed.
+            # text-only snapshot exists -- fail closed. An EMPTY
+            # clipboard has no text either, but it snapshots faithfully
+            # as ("linux-qt", "", crc-of-empty) -- returning None here
+            # made Ctrl+Q fail with "snapshot-failed" on the normal
+            # first-use case where the clipboard is empty.
             try:
                 if mime.hasImage() or mime.hasUrls():
                     return None
             except Exception:
                 pass
-            return None
         text = cb.text() or ""
     except Exception:
         return None
