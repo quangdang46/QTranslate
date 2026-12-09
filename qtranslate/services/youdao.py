@@ -130,7 +130,15 @@ def _translate_response(obj: dict) -> tuple:
     out = ""
     sl_idx = tl_idx = UNKNOWN_LANGUAGE
     if not obj:
-        return out, sl_idx, tl_idx
+        # No response at all is a provider failure, not an empty
+        # translation (parity audit §3.2a/§5 P0-6; reverso pattern).
+        raise RuntimeError("Youdao translate returned no data.")
+    if obj.get("errorCode") not in (None, 0):
+        # The legacy /translate_o endpoint answers errorCode 50
+        # (needs mysticTime) instead of a translation.
+        raise RuntimeError(
+            "Youdao translate failed (errorCode %s)."
+            % (obj.get("errorCode"),))
     for block in obj.get("translateResult", []) or []:
         for item in block:
             out += item.get("tgt", "") or ""
@@ -143,6 +151,10 @@ def _translate_response(obj: dict) -> tuple:
         if c > -1:
             sl_idx = language_from_code(t[:c], SUPPORTED_LANGS)
             tl_idx = language_from_code(t[c + 1:], SUPPORTED_LANGS)
+    if not out.strip():
+        raise RuntimeError(
+            "Youdao translate returned no text; the provider did not "
+            "answer.")
     return out, sl_idx, tl_idx
 
 
@@ -227,4 +239,12 @@ def translate_web(text: str, sl: str = "en", tl: str = "zh-CHS",
         for tr in block.get("trans", []) or []:
             if tr.get("value"):
                 out.append(tr["value"])
-    return "\n".join(out)
+    text = "\n".join(out)
+    # Fail CLOSED (parity audit §3.2a/§5 P0-6): an empty web_trans is a
+    # failed request, not an empty translation -- raise like reverso
+    # does so the router records it and falls back.
+    if not text.strip():
+        raise RuntimeError(
+            "Youdao translate returned no text; the provider did not "
+            "answer.")
+    return text
