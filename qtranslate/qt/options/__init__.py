@@ -12,6 +12,7 @@ OWN page -- native has no extension system, so there is no capture and
 its numbers follow the siblings' grid.
 """
 from .advanced import AdvancedPage
+from .ai_profiles import AIProfilesPage
 from .appearance import AppearancePage
 from .base import PAGES
 from .basics import BasicsPage
@@ -33,13 +34,14 @@ PAGES.update({
     "Appearance": AppearancePage, "Exceptions": ExceptionsPage,
     "Advanced": AdvancedPage, "Updates": UpdatesPage,
     "Extensions": ExtensionsPage, "Comparison": ComparisonPage,
+    "AI Profiles": AIProfilesPage,
 })
 
 # `qtranslate.qt.app.open_options` opens the dialog at Basics, the same
 # page native's Options opens to from the main window's overflow menu.
 OptionsDialog = BasicsPage
 
-__all__ = ["AdvancedPage", "AppearancePage", "BasicsPage",
-           "ComparisonPage", "ExceptionsPage",
+__all__ = ["AdvancedPage", "AIProfilesPage", "AppearancePage",
+           "BasicsPage", "ComparisonPage", "ExceptionsPage",
            "ExtensionsPage", "HotkeysPage", "InternetPage", "LanguagesPage",
            "ServicesPage", "UpdatesPage", "OptionsDialog", "PAGES"]

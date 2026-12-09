@@ -130,6 +130,19 @@ ck("indexed pages are real pages",
 ck("Extensions page unindexed (manager, like PluginsPanel)",
    "Extensions" not in pages_in_idx)
 
+# 9b. The AI Profiles wrapper page is registered, indexed, and its
+# editor dialog constructs (it used to be reachable only from the
+# Internet page's button, with no sidebar entry at all).
+ck("AI Profiles page is registered",
+   "AI Profiles" in PAGES, str(sorted(PAGES)))
+ck("AI Profiles page is indexed",
+   "AI Profiles" in pages_in_idx, str(sorted(pages_in_idx)))
+from qtranslate.qt.options.ai_profiles import AIProfilesDialog
+_dlg = AIProfilesDialog(d)
+ck("AI capability profiles dialog constructs", _dlg is not None
+   and _dlg.windowTitle() == "AI capability profiles")
+_dlg.close()
+
 # 10. Entries carry anchors for the flash-on-activate path.
 ck("entries carry geometry anchors",
    all(isinstance(h.get("x"), int) and isinstance(h.get("y"), int)

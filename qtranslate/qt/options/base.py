@@ -23,12 +23,13 @@ from qtranslate_style import ACCENT, DIM, FACE, TEXT, THUMB, WINDOW
 from ..widgets import (Base, LINK, button, check, combo, field, group,
                        hline, icon, label, panel, put, rect, vline)
 
-# The nine native pages in native's order, then the port's OWN page:
+# The nine native pages in native's order, then the port's OWN pages:
 # Extensions is not a native page (native has no extension system), so
-# it trails the captured order instead of sitting inside it.
+# it trails the captured order instead of sitting inside it; AI Profiles
+# is the sidebar wrapper for the per-capability AI editor dialog.
 SIDEBAR = ["Basics", "Hotkeys", "Internet", "Services", "Languages",
            "Appearance", "Exceptions", "Advanced", "Updates", "Extensions",
-           "Comparison"]
+           "Comparison", "AI Profiles"]
 
 
 class OptionsBase(Base):
