@@ -135,9 +135,11 @@ The contract is `docs/EXTENSION_SDK.md`; the example is pinned by
 ## Test suites (last verified 2026-11-09 — offline only: **198 regress suites, 0 failed**)
 
 > These counts are **verified offline results, not a live claim**. Live suites
-> (`live_providers`, `live_bass`) were last run 2026-11-09; see
+> (`live_providers`, `live_bass`) were last run 2026-12-09; see
 > `tests/LIVE_RESULTS.md` for per-endpoint results and `docs/TEST_STRATEGY.md`
-> for why live suites are not merge gates.
+> for why live suites are not merge gates. The 2026-12-09 live sweep is NOT
+> 31/31: Google/Yandex detect broke, MyMemory is 429-walled, Mozhi/PROMT
+> time out, Naver is flaky, WordReference returns a content-free fragment.
 >
 > Counts, verified by counting files (2026-12-09): **198** `tests/regress_*.py`
 > files; `tools/run_suites.py` runs those plus `smoke_dict.py` and `ui_match.py`,
@@ -170,28 +172,33 @@ python -I tools/audit_ui_spec.py               # 53 checks, 0 drift (2026-11-09)
 python -I tools/audit_ui_labels.py             # 5 captions vs English pack (2026-11-09)
 python -I tools/run_suites.py      # 200 suites, 0 failed by EXIT CODE
                                    #   (2026-11-09, ~325s, 22 environmental SKIP)
-python -I tests/live_providers.py  # 28/31 vs real endpoints (latest sweep;
-                                   #   dict.lingvo timeout + reverso.translate
-                                   #   degraded/echo -- both provider-side,
-                                   #   see tests/LIVE_RESULTS.md)
+python -I tests/live_providers.py  # live sweep 2026-12-09: core Ctrl+Q path
+                                   # (Google/DeepL/Bing/Yandex translate
+                                   # EN<->VI) live; Google+Yandex detect
+                                   # broken, MyMemory 429, Mozhi/PROMT
+                                   # timeout, Naver flaky, WordReference
+                                   # empty -- see tests/LIVE_RESULTS.md
 ```
 
 ## Provider status
 
 | Provider | Translate | Detect | Listen | Dictionary | Status |
 |----------|-----------|--------|--------|------------|--------|
-| Google Translate | ✅ | ✅ | ✅ | — | live-tested (gtx 429 → dict-chrome-ex fallback) |
-| Google TTS | — | — | ✅ | — | live-tested (MP3 downloads) |
-| DeepL | ✅ | ✅ | — | — | **live OK** (detect + translate, 2026-10-07) |
-| Microsoft (Bing) | ✅ | ✅ | — | — | **live OK** (shared jar + live data-iid; standalone tlookupv3 dict 401-walled, translate chaining unaffected) |
-| Yandex | ✅ | ✅ | ✅ | — | **live OK via Android variant** (`srv=android` + ucid, researched 2026-10-07) |
-| Baidu | ✅ | ✅ | ✅ | Suggest ✅ | detect + `/sug` suggest live OK; `/transapi` needs `acsToken` (JS challenge); AIT endpoint needs per-session auth (995) |
-| Naver (Papago) | ✅ | ✅ | ✅ | ✅ | **live OK** (new `/api/text/*`, `/api/tts/*`, `/api/dictionary/*` — no auth, 2026-10-07) |
-| Promt | ✅ | — | — | — | signing verified; API 400 (needs JS `paft`) |
-| Youdao | ✅ | — | — | ✅ | **live OK** (`jsonapi_s` translate + `/w/` dictionary, no sign needed, 2026-10-07) |
-| Reverso | ✅ | — | — | ✅ | dict path live OK; free translate endpoint flapping (403/echo, 2026-11-08 — port raises honestly) |
+| Google Translate | ✅ | ❌ | ✅ | — | translate live 2026-12-09 (EN↔VI, "Xin chào thế giới"); **detect broken — HTTP 400** (gtx 429 → dict-chrome-ex fallback) |
+| Google TTS | — | — | ✅ | — | live-tested (MP3 downloads, ffprobe-verified 2026-12-09) |
+| DeepL | ✅ | ✅ | — | — | **live OK** (detect + translate, 2026-10-07; re-verified translate 2026-12-09, keyless web path) |
+| Microsoft (Bing) | ✅ | ✅ | — | — | **live OK** (shared jar + live data-iid; standalone tlookupv3 dict 401-walled, translate chaining unaffected; re-verified EN↔VI 2026-12-09) |
+| Yandex | ✅ | ❌ | ✅ | — | translate live OK via Android variant (`srv=android` + ucid, re-verified 2026-12-09); **detect broken — returns -1 (UNKNOWN)** |
+| Baidu | ❌ | ✅ | ✅ | Suggest ✅ | detect + `/sug` suggest live OK; **translate token-walled** (`/transapi` needs `acsToken` JS challenge — returns `""`); AIT endpoint needs per-session auth (995) |
+| Naver (Papago) | ⚠️ | ⚠️ | ✅ | ✅ | new `/api/text/*`, `/api/tts/*`, `/api/dictionary/*` — no auth; **flaky 2026-12-09** (2× 45s timeout + 1 empty result, then all OK on re-probe) |
+| Promt | ❌ | — | — | — | **unreachable 2026-12-09** — session scrape itself times out (45.7s); previously "service temporarily unavailable" |
+| Youdao | ✅ | — | — | ✅ | **live OK** (`jsonapi_s` translate + `/w/` dictionary, no sign needed, 2026-10-07; re-verified 2026-12-09, output noisy with ~30 alt lines) |
+| Reverso | ✅ | — | — | ⚠️ | `services/reverso.py` translate live OK 2026-12-09; dictionary path HTTP 403 now; free endpoint flapping (403/echo — port raises honestly) |
+| MyMemory | ❌ | — | — | — | **429-walled 2026-12-09** (curl confirms HTTP 429 in 1.6s; in-process call burns ~60s of retries before failing) |
+| Mozhi | ❌ | — | — | — | **dead/slow 2026-12-09** (timeout 15s) |
 | ImTranslator | ✅ | — | — | — | ported; ASMX retired (was Google/MS wrapper — no live API left) |
-| WordReference | — | — | — | ✅ | **live OK** (headless Chromium via `headless.py`, 2026-10-07) |
+| WordReference | — | — | — | ⚠️ | returns a **content-free 357-char fragment, no entry** 2026-12-09 (live suite scored it LIVE-OK only because it checks `bool(out)`) |
+| Google dictionary card | — | — | — | ❌ | `google_dict.lookup` returns `""` 2026-12-09 (was "verified live" 2026-11-08) |
 | Oxford Learner | — | — | — | ✅ | **live OK** |
 | Multitran | — | — | — | ✅ | **live OK** (anchor-table slice fix, 2026-10-07) |
 | Babylon translate | ✅ | — | — | — | ported 1:1 (ID 13, JSONP); endpoint SSL dead (server retired) |
