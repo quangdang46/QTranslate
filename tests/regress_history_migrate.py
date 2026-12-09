@@ -2,17 +2,18 @@
 
 Covers qtranslate/history_migrate.py (bead qt-mef):
 
-* export_history_snapshots maps [service, src, res(, fav)] rows to
-  HistorySnapshot-shaped dicts (service -> translatorId ServiceId,
-  langs "auto", synthetic ordering timestamps).
+* export_history_snapshots maps [service, src, res(, fav, src_lang,
+  tgt_lang)] rows to HistorySnapshot-shaped dicts (service ->
+  translatorId ServiceId, langs from slots 4/5 or "auto", synthetic
+  ordering timestamps).
 * import_history_snapshots merges snapshots back, dedupes on
   service+texts, appends in timestamp order, and keeps the fav 4th
   slot on pre-existing duplicate rows.
 * extract_datastore_history pulls the JSON array out of a
   history.preferences_pb-style protobuf blob with no protobuf lib.
 
-Fixture mixes 3-slot and 4-slot (favorite) entries; the round-trip
-must keep the fav flag lossless.
+Fixture mixes 3-slot, 4-slot (favorite) and 6-slot entries; the
+round-trip must keep the fav flag and the language pair lossless.
 """
 import json
 import os
@@ -34,13 +35,15 @@ def ck(name, cond, detail=""):
 
 from qtranslate import history_migrate as HM          # noqa: E402
 
-# Mixed fixture: 3-slot plain rows and 4-slot favorite rows, in the
-# order History.json stores them (oldest first).
+# Mixed fixture: 3-slot plain rows, 4-slot favorite rows and one
+# 6-slot row carrying its language pair, in the order History.json
+# stores them (oldest first).
 FIXTURE = [
     ["google", "hello", "xin chao"],
     ["deepl", "good morning", "chao buoi sang", 1],
     ["yandex", "thank you", "cam on"],
     ["promt", "unmapped service", "dich vu khong co", 0],
+    ["microsoft", "goodbye", "tam biet", False, "en", "vi"],
 ]
 
 
@@ -61,9 +64,10 @@ hist_path = _write_history(FIXTURE, tmp)
 
 # --- export -------------------------------------------------------------
 snaps = HM.export_history_snapshots(hist_path)
-ck("export count", len(snaps) == 4, str(len(snaps)))
+ck("export count", len(snaps) == 5, str(len(snaps)))
 ck("export order", [s["inputText"] for s in snaps] ==
-   ["hello", "good morning", "thank you", "unmapped service"])
+   ["hello", "good morning", "thank you", "unmapped service",
+    "goodbye"])
 ck("export google id",
    snaps[0]["translatorId"] == "google-services:default:google-translator",
    snaps[0]["translatorId"])
@@ -75,7 +79,12 @@ ck("export unmapped passthrough",
    snaps[3]["translatorId"] == "promt", snaps[3]["translatorId"])
 ck("export langs auto",
    all(s["sourceLanguage"] == "auto" and s["targetLanguage"] == "auto"
-       and s["detectedSourceLanguage"] is None for s in snaps))
+       and s["detectedSourceLanguage"] is None for s in snaps[:4]))
+ck("export langs from slots",
+   snaps[4]["sourceLanguage"] == "en"
+   and snaps[4]["targetLanguage"] == "vi"
+   and snaps[4]["detectedSourceLanguage"] == "en",
+   repr(snaps[4]))
 ck("export snapshot keys",
    all(set(s) == set(HM.SNAPSHOT_FIELDS) for s in snaps))
 ck("export timestamps monotonic",
@@ -91,17 +100,23 @@ empty_path = os.path.join(tmp, "empty.json")
 with open(empty_path, "w") as fh:
     json.dump([], fh)
 added = HM.import_history_snapshots(snaps, path=empty_path)
-ck("import added", added == 4, str(added))
+ck("import added", added == 5, str(added))
 roundtrip = _read_history(empty_path)
 ck("roundtrip rows",
    [[r[0], r[1], r[2]] for r in roundtrip] ==
    [["google", "hello", "xin chao"],
     ["deepl", "good morning", "chao buoi sang"],
     ["yandex", "thank you", "cam on"],
-    ["promt", "unmapped service", "dich vu khong co"]],
+    ["promt", "unmapped service", "dich vu khong co"],
+    ["microsoft", "goodbye", "tam biet"]],
    repr(roundtrip))
-ck("roundtrip no fav fabricated",
-   all(len(r) == 3 for r in roundtrip))
+ck("roundtrip rows are 6-slot, no fav fabricated",
+   all(len(r) == 6 and r[3] is False for r in roundtrip),
+   repr(roundtrip))
+ck("roundtrip langs survive",
+   roundtrip[4][4:] == ["en", "vi"]
+   and all(r[4:] == ["", ""] for r in roundtrip[:4]),
+   repr(roundtrip))
 
 # Merge the same snapshots into the ORIGINAL file: every row duplicates
 # an existing key, so nothing is added and fav slots stay put.
@@ -130,7 +145,8 @@ merged_rows = _read_history(existing_path)
 ck("fav kept on dup",
    merged_rows[0] == ["google", "hello", "xin chao", 1],
    repr(merged_rows[0]))
-ck("new row appended", merged_rows[-1] == ["google", "hi", "chao"],
+ck("new row appended",
+   merged_rows[-1] == ["google", "hi", "chao", False, "", ""],
    repr(merged_rows[-1]))
 
 # Reverse mapping sanity.
@@ -173,7 +189,7 @@ with open(pb_path, "wb") as fh:
     fh.write(outer)
 
 extracted = HM.extract_datastore_history(pb_path)
-ck("pb extract count", len(extracted) == 4, str(len(extracted)))
+ck("pb extract count", len(extracted) == 5, str(len(extracted)))
 ck("pb extract content",
    extracted and extracted[0]["inputText"] == "hello"
    and extracted[0]["translatorId"] ==
@@ -185,7 +201,7 @@ ck("pb missing file", HM.extract_datastore_history(
 snap_path = os.path.join(tmp, "snapshots.json")
 HM.save_snapshots_file(snaps, snap_path)
 loaded = HM.load_snapshots_file(snap_path)
-ck("interchange file", len(loaded) == 4
+ck("interchange file", len(loaded) == 5
    and loaded[1]["translatedText"] == "chao buoi sang")
 
 print("{} checks, {} failed".format(n[0], len(fail)))

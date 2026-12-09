@@ -10,14 +10,10 @@ import os as _os
 
 # ------------------------------------------------------- persistence I/O
 # The History window's own save path. ``qtranslate.qt.app`` owns the
-# canonical ``_load_history``/``_save_history`` pair, but its writer
-# truncates every entry to ``list(x)[:3]`` -- which silently drops the
-# 4th "favorite" slot the History window toggles. These helpers persist
-# the same ``History.json`` file while keeping up to four slots, so a
-# starred entry survives a save issued from the window itself. Until
-# ``app._save_history`` is widened the same way, a later ``push_hist``
-# still strips the flag -- see the call-site note in
-# ``clear_history_on_exit``'s docstring / module docs.
+# canonical ``_load_history``/``_save_history`` pair; both writers keep
+# up to six slots per entry -- (service, source, result, favorite,
+# src_lang, tgt_lang) -- so a starred entry and its language pair
+# survive a save issued from the window itself or from a push.
 
 # Mirrors ``qtranslate.qt.app.HISTORY_LIMIT`` (500, oldest dropped).
 # Duplicated rather than imported: history.py is imported lazily and
@@ -51,10 +47,11 @@ def history_file_path():
 def save_history_items(items, limit=HISTORY_LIMIT):
     """Persist ``items`` to ``History.json``, oldest first, capped.
 
-    Each entry keeps up to four slots: ``(service, source, result)``
-    plus the optional favorite flag the History window stores in slot
-    3. Returns True on success; persistence is best-effort like the
-    app's own writer, so failures return False rather than raise.
+    Each entry keeps up to six slots: ``(service, source, result)``
+    plus the favorite flag the History window stores in slot 3 and
+    the language pair in slots 4/5. Returns True on success;
+    persistence is best-effort like the app's own writer, so failures
+    return False rather than raise.
     """
     try:
         path = history_file_path()
@@ -63,7 +60,7 @@ def save_history_items(items, limit=HISTORY_LIMIT):
         directory = _os.path.dirname(path)
         if directory:
             _os.makedirs(directory, exist_ok=True)
-        kept = [list(x)[:4] for x in list(items or [])[-limit:]]
+        kept = [list(x)[:6] for x in list(items or [])[-limit:]]
         # Write-then-rename like config.save: a crash mid-write must not
         # leave a truncated History.json behind.
         tmp = path + ".tmp"

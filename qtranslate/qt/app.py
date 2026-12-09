@@ -162,10 +162,11 @@ def _save_history(items):
         # a crash mid-write must not leave a truncated History.json.
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            # [:4] keeps the history window's favourite flag -- [:3]
-            # stripped every star on the next translation (history
-            # audit). Legacy 3-slot entries still round-trip.
-            json.dump([list(x)[:4] for x in list(items)[-HISTORY_LIMIT:]],
+            # [:6] keeps the history window's favourite flag (slot 3)
+            # and the language pair (slots 4/5) -- [:4] dropped the
+            # pair on every push, so exports after a restart had empty
+            # language slots. Legacy 3-/4-slot entries still round-trip.
+            json.dump([list(x)[:6] for x in list(items)[-HISTORY_LIMIT:]],
                       fh, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:                       # noqa: BLE001 -- read-only disk
@@ -1274,9 +1275,8 @@ class QtApp:
         # History window owns slot 3 (the favourite flag) and reads
         # entry[:3]; slots 4/5 carry the language pair the entry was
         # translated with so history nav can restore the combos. They
-        # ride in memory only -- _save_history still writes [:4], so a
-        # persisted entry simply has no pair and nav falls back to the
-        # live one (the HistorySnapshot shape is qt-mef's bead).
+        # are persisted by _save_history ([:6]) and exported by
+        # HistoryWindow._save_as, so the pair survives a restart.
         # getattr, not attribute access: tests drive push_hist on bare
         # stubs that carry only `history` (regress_enable_history).
         if src_lang is None:
