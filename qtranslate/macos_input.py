@@ -90,9 +90,14 @@ def _ax_trusted() -> bool:
         lib.AXIsProcessTrusted.argtypes = []
         return bool(lib.AXIsProcessTrusted())
     except Exception:
-        # Cannot prove trust; assume the common case (a dev machine or
-        # an installed app the user granted Accessibility to).
-        return True
+        # Fail CLOSED (parity audit §2.2/§5 P0-7): when trust cannot be
+        # proven the OS silently drops every posted event, so assuming
+        # trusted made send()/type_text() report readiness while
+        # nothing was delivered. Callers already degrade on False
+        # (send() returns False, macos_mouse.start() refuses,
+        # _Tap.start() refuses, and the Carbon fallback exists for
+        # ungranted machines).
+        return False
 
 
 def available() -> bool:

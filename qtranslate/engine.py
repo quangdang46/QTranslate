@@ -213,7 +213,20 @@ def translate(service, text, target, src="auto", auto_detect=False,
             out = call_with_sink(TRANSLATORS.get(service, _t_google),
                                  text[:5000], src, target, _sink)
             if not out:
-                return Result(service or "",
+                # Fail CLOSED (parity audit §2.2/§5 P0-1): the old code
+                # filled provider_used with the REQUESTED service here,
+                # so Result.ok (bool(provider_used)) reported success
+                # and the failure string was shown as translation text.
+                # No provider answered, so provider_used stays "" --
+                # exactly like the router path's failed route below --
+                # and the failure is recorded and logged, not swallowed.
+                _fail = _REL.Failure(
+                    provider=service or "unknown",
+                    kind=_REL.ErrorKind.MALFORMED_RESPONSE,
+                    detail="provider returned no text")
+                extra.append(_fail)
+                _REL.log_failure(_fail)
+                return Result("",
                               "No data returned (timeout while sending data.)",
                               service or "",
                               failures=tuple(extra),
@@ -285,9 +298,20 @@ def translate(service, text, target, src="auto", auto_detect=False,
                       tuple(res.failures) + tuple(extra),
                       res.attempts, note,
                       phonetics=res.phonetics)
-    except Exception:
-        return Result(service or "",
+    except Exception as exc:
+        # Fail CLOSED (parity audit §2.2/§5 P0-1): any unexpected
+        # exception used to report success -- provider_used was filled
+        # with the requested service, so Result.ok was True and the
+        # failure string was displayed as a translation -- and the
+        # exception itself was swallowed without a log line. Record it
+        # (Result.failures) and log it through the reliability sink.
+        _fail = _REL.Failure(
+            provider=service or "engine",
+            kind=_REL.classify(exc),
+            detail="engine exception: %s" % (exc,))
+        _REL.log_failure(_fail)
+        return Result("",
                       "No data returned (timeout while sending data.)",
                       service or "",
-                      failures=tuple(extra),
+                      failures=tuple(extra) + (_fail,),
                       note="exception: no data returned (timeout)")

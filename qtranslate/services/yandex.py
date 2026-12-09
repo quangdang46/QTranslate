@@ -250,7 +250,19 @@ def translate(text: str, sl="", tl: str = "en", app_id: str = "") -> str:
         out_lines.append("\n".join(obj.get("text", [])))
         if not model.has_chunks():
             break
-    return "\n".join(out_lines)
+    out = "\n".join(out_lines)
+    # Fail CLOSED (parity audit §3.2a/§5 P0-6): the old code returned ""
+    # with no exception when every fetch failed, so the router's
+    # empty-result check was the only thing standing between a dead
+    # provider and a silent empty "translation". A non-empty request
+    # that yields no text is a provider failure -- raise like reverso
+    # does -- so the router records it and falls back. An empty request
+    # still yields "" (nothing to translate, not a failure).
+    if not out.strip() and (text or "").strip():
+        raise RuntimeError(
+            "Yandex translate returned no text; the provider did not "
+            "answer.")
+    return out
 
 
 def dictionary_lookup(text: str, sl, tl, app_id: str = "") -> str:
@@ -266,8 +278,13 @@ def dictionary_lookup(text: str, sl, tl, app_id: str = "") -> str:
                     sl_code, tl_code))
     try:
         obj = _fetch(path)
-    except Exception:
-        return ""
+    except Exception as exc:
+        # A failed fetch is a provider failure, not "no definition":
+        # returning "" here made a dead endpoint indistinguishable from
+        # a word with no dictionary entry (parity audit §3.2a/§5 P0-6).
+        # A successful lookup with no definitions still returns "".
+        raise RuntimeError(
+            "Yandex dictionary lookup failed: %s" % (exc,)) from exc
     return _dictionary_response(obj)
 
 

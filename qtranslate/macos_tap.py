@@ -324,4 +324,10 @@ def available() -> bool:
         from Foundation import CFRunLoopGetCurrent  # noqa: F401
     except Exception:
         return False
-    return True
+    # The import alone overstated readiness (parity audit §2.5/§5 P0-7):
+    # a tap without the Accessibility grant cannot deliver -- start()
+    # already refuses without it (_ax_ok) -- so claiming available
+    # here picked the tap over the Carbon fallback that exists
+    # precisely for ungranted machines. AXIsProcessTrusted is the cheap
+    # check: it only reports, never prompts.
+    return _Tap._ax_ok()
