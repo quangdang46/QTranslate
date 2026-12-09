@@ -2018,6 +2018,12 @@ class QtApp:
                 self.hotkeys = install(self)
             except Exception:
                 self.hotkeys = []
+            # Re-enabling with nothing bound warns in the UI instead
+            # of silently leaving Ctrl+Q dead.
+            try:
+                self._warn_hotkeys_missing()
+            except Exception:
+                pass
         config, _engine, _registry = self._core()
         try:
             cfg = config.load()
@@ -2349,14 +2355,17 @@ class QtApp:
             # failure text in the popup instead of leaving the loading
             # marker/popup stranded (.tmp publishes translationFailed
             # and still reaches a render).
+            out = ((getattr(res, "text", "") or "")
+                   if getattr(res, "ok", False)
+                   else self._failure_text(res))
             try:
                 self._on_ui(lambda: self.show_translation(
-                    t, res.text or "Translation failed",
+                    t, out or "Translation failed",
                     provider=res.provider_used))
             except Exception:
                 try:
                     self.show_translation(
-                        t, res.text or "Translation failed",
+                        t, out or "Translation failed",
                         provider=res.provider_used)
                 except Exception:
                     pass
@@ -3027,8 +3036,109 @@ class QtApp:
         except Exception:
             pass
 
+    def _failure_text(self, res) -> str:
+        """One user-readable line saying WHY a translation failed.
+
+        ``Result.failures``/``note`` used to be dropped at the call
+        site and replaced with the literal "Translation failed", so a
+        user could not tell provider-down from timeout from no
+        network. The router's ``note`` already classifies the route
+        ("providers unavailable: …", "no provider answered (timeout):
+        …"); the failures list is the fallback when the note is empty.
+        """
+        try:
+            note = (getattr(res, "note", "") or "").strip()
+            if note:
+                return "Translation failed: " + note
+            fails = getattr(res, "failures", ()) or ()
+            if fails:
+                kinds = sorted({getattr(f.kind, "value", str(f.kind))
+                                for f in fails})
+                providers = ", ".join(f.provider for f in fails)
+                return "Translation failed (%s): %s" % (
+                    ", ".join(kinds), providers)
+        except Exception:
+            pass
+        return "Translation failed"
+
+    def _show_notice(self, message):
+        """Show a short non-translation message in the popup.
+
+        Used for feedback that used to be a silent drop: a second
+        Ctrl+Q while a translation is in flight, Ctrl+Q muted by
+        mouse mode, no selection. ``record=False`` keeps the notice
+        out of history and out of auto-copy -- it is not a translation.
+        """
+        try:
+            self.show_translation("", message, record=False)
+        except Exception:
+            pass
+
+    def _warn_hotkeys_missing(self):
+        """Tell the user the global hotkeys did not bind.
+
+        ``install()``'s bound list used to be discarded at startup
+        (and on the tray toggle) with only a line in
+        ``~/.qtranslate_hotkeys.log``. When hotkeys are enabled but
+        nothing bound, warn three ways, using only existing surfaces:
+        a tray balloon, the main window's status bar, and a one-time
+        dialog (gated by ``General.HotkeyWarningShown`` so it nags
+        once, not every launch). Silent when hotkeys are off or when
+        at least one binding is live.
+        """
+        try:
+            config, _engine, _registry = self._core()
+            enabled = bool((config.load().get("HotKeys", {}) or {}).get(
+                "EnableHotKeys", True))
+        except Exception:
+            enabled = True
+        if not enabled:
+            return
+        if getattr(self, "hotkeys", None):
+            return
+        import sys as _sys
+        if _sys.platform.startswith("linux"):
+            reason = ("Linux hotkeys need an X11 session and python-xlib "
+                      "(pip install python-xlib). Wayland sessions are "
+                      "not supported.")
+        elif _sys.platform == "darwin":
+            reason = ("macOS hotkeys need the Accessibility permission "
+                      "for QTranslate.")
+        else:
+            reason = "the keyboard backend is unavailable on this machine."
+        msg = "Global hotkeys are not working: " + reason
+        _dbg("hotkeys missing: " + reason)
+        try:
+            tray = getattr(self, "tray", None)
+            icon = getattr(tray, "icon", None) if tray is not None else None
+            if icon is not None:
+                from PySide6.QtWidgets import QSystemTrayIcon
+                icon.showMessage("QTranslate", msg,
+                                 QSystemTrayIcon.Warning, 10000)
+        except Exception:
+            pass
+        try:
+            win = getattr(self, "win", None)
+            if win is not None:
+                win.statusBar().showMessage(msg, 10000)
+        except Exception:
+            pass
+        try:
+            config, _engine, _registry = self._core()
+            cfg = config.load()
+            general = cfg.setdefault("General", {})
+            if not general.get("HotkeyWarningShown"):
+                general["HotkeyWarningShown"] = True
+                config.save(cfg)
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.warning(getattr(self, "win", None),
+                                    "QTranslate — hotkeys unavailable",
+                                    msg)
+        except Exception:
+            pass
+
     def show_translation(self, text, result, provider: str = "",
-                         origin: str = "quick"):
+                         origin: str = "quick", record: bool = True):
         """Show one POPUP translation: history and the popup window.
 
         Quick-translate (Ctrl+Q, the mouse icon, the clipboard hotkey)
@@ -3046,8 +3156,10 @@ class QtApp:
             except Exception:
                 pass
             try:
-                self.push_hist(self.service, text[:2000], result[:4000])
-                self._maybe_auto_copy(result, origin)
+                if record:
+                    self.push_hist(self.service, text[:2000],
+                                   result[:4000])
+                    self._maybe_auto_copy(result, origin)
             except Exception:
                 pass
             try:
@@ -3147,6 +3259,9 @@ class QtApp:
         try:
             if not self._mouse_mode_off():
                 _dbg("hotkey_popup: mouse mode on, hotkey muted")
+                self._show_notice(
+                    "Mouse mode is on, so Ctrl+Q is muted. Switch mouse "
+                    "capture off (tray icon) to use Ctrl+Q.")
                 return
             _dbg("hotkey_popup triggered")
         except Exception:
@@ -3185,6 +3300,20 @@ class QtApp:
                              % selection.last_reason())
                     except Exception:
                         pass
+                    # No selection is a visible outcome, not a silent
+                    # drop: open the popup with a clear message so the
+                    # user can tell "nothing selected" from "broken".
+                    try:
+                        reason = selection.last_reason()
+                        msg = ("No text selected — select text in "
+                               "another window, then press Ctrl+Q.")
+                        if reason in ("snapshot-failed",
+                                      "restore-failed"):
+                            msg += (" (the clipboard could not be "
+                                    "accessed: %s)" % reason)
+                        self._on_ui(lambda m=msg: self._show_notice(m))
+                    except Exception:
+                        pass
                     return
                 # .tmp ShowQuickTranslate: prepareInputText BEFORE the
                 # text becomes the popup's inputText / goes to the
@@ -3202,22 +3331,29 @@ class QtApp:
                         _dbg("hotkey_popup translated ok=%s" % getattr(res, 'ok', False))
                     except Exception:
                         pass
-                except Exception:
+                except Exception as exc:
                     try:
                         _dbg("hotkey_popup translate error")
                     except Exception:
                         pass
                     try:
-                        self._on_ui(lambda t=text:
-                                    self.show_translation(
-                                        t, "Translation failed"))
+                        self._on_ui(lambda t=text, m=(
+                            "Translation failed: %s" % exc):
+                            self.show_translation(t, m))
                     except Exception:
                         pass
                     return
                 try:
-                    out = (getattr(res, 'text', '') or '') \
-                        or "Translation failed"
-                    provider = (getattr(res, 'provider_used', '')
+                    # A failed route carries its reason in
+                    # Result.failures/note -- show that, not the
+                    # literal "Translation failed", and never show a
+                    # failure placeholder as if it were a translation.
+                    if getattr(res, "ok", False):
+                        out = (getattr(res, "text", "") or "") \
+                            or "Translation failed"
+                    else:
+                        out = self._failure_text(res)
+                    provider = (getattr(res, "provider_used", "")
                                 or self.service)
                     self._on_ui(lambda t=text, o=out, p=provider:
                                 self.show_translation(t, o, p))
@@ -3234,7 +3370,13 @@ class QtApp:
                 return
 
         try:
-            self._spawn_translation("popup", work)
+            # A second Ctrl+Q while a translation is in flight is no
+            # longer silently dropped: the popup says so.
+            if not self._spawn_translation("popup", work):
+                _dbg("hotkey_popup: translation already running, dropped")
+                self._on_ui(lambda: self._show_notice(
+                    "Translation already running — please wait for it "
+                    "to finish."))
         except Exception:
             pass
 
@@ -3269,8 +3411,11 @@ class QtApp:
             # Always reach a terminal render so the loading marker is
             # released and failures are visible (.tmp parity).
             try:
+                out = ((getattr(res, "text", "") or "")
+                       if getattr(res, "ok", False)
+                       else self._failure_text(res))
                 self._on_ui(lambda: self.show_translation(
-                    t, res.text or "Translation failed",
+                    t, out or "Translation failed",
                     provider=res.provider_used))
             except Exception:
                 pass
@@ -3759,7 +3904,12 @@ def main(argv=None):
         app.hotkeys = install(app)
     except Exception:
         app.hotkeys = []
-    # The extensions' "app is up" event: emitted once, after the tray
+    # An empty bound list while hotkeys are enabled used to vanish
+    # into ~/.qtranslate_hotkeys.log: warn in the UI instead.
+    try:
+        app._warn_hotkeys_missing()
+    except Exception:
+        pass    # The extensions' "app is up" event: emitted once, after the tray
     # and the hotkeys exist, so a listener can rely on both.
     try:
         mgr = getattr(app, "ext_manager", None)
