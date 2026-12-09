@@ -303,7 +303,7 @@ def backfill_hotkeys(hotkeys: dict) -> dict:
 # QKeySequence names for the packed VKs that are not plain ASCII
 # (Qt's key names: "PgDown" not "PgDn", "PrintScreen" not
 # "Print Screen", "NumLock" not "Num Lock"; OEM keys by glyph).
-_QT_VK_NAMES = {0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter",
+_QT_VK_NAMES = {0x08: "Backspace", 0x09: "Tab", 0x0D: "Return",
                 0x1B: "Esc", 0x20: "Space", 0x2E: "Delete",
                 0x21: "PgUp", 0x22: "PgDown", 0x23: "End",
                 0x24: "Home", 0x25: "Left", 0x26: "Up",

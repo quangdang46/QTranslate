@@ -129,8 +129,8 @@ ck("hotkey_qt_sequence Ctrl+,",
 ck("hotkey_qt_sequence Alt+1",
    C.hotkey_qt_sequence(0x131) == "Alt+1",
    C.hotkey_qt_sequence(0x131))
-ck("hotkey_qt_sequence Ctrl+Enter",
-   C.hotkey_qt_sequence(0x20D) == "Ctrl+Enter",
+ck("hotkey_qt_sequence Ctrl+Return",
+   C.hotkey_qt_sequence(0x20D) == "Ctrl+Return",
    C.hotkey_qt_sequence(0x20D))
 ck("hotkey_qt_sequence Ctrl+L",
    C.hotkey_qt_sequence(0x24C) == "Ctrl+L",
@@ -183,13 +183,29 @@ _qapp.processEvents()
 scs = {}
 for sc in win.findChildren(QShortcut):
     scs[str(sc.key().toString())] = sc
-for key in ("Ctrl+Enter", "Ctrl+,", "Ctrl+Shift+S", "Ctrl+Shift+X",
-            "Ctrl+L", "Ctrl+Shift+D", "Alt+1", "Alt+2", "Alt+3"):
+for key in ("Ctrl+Return", "Ctrl+Enter", "Ctrl+,", "Ctrl+Shift+S",
+            "Ctrl+Shift+X", "Ctrl+L", "Ctrl+Shift+D",
+            "Alt+1", "Alt+2", "Alt+3"):
     ck("local shortcut %s built from config" % key, key in scs,
        "keys: %s" % sorted(scs))
-for key in ("Ctrl+Enter", "Ctrl+Shift+S", "Alt+1"):
+for key in ("Ctrl+Return", "Ctrl+Enter", "Ctrl+Shift+S", "Alt+1"):
     ck("%s window-scoped" % key,
        scs[key].context() == Qt.ShortcutContext.WindowShortcut)
+
+# VK_RETURN is one key on Windows but Qt splits it: the Translate chord
+# must fire on BOTH the main Return key and the numpad Enter. The old
+# hardcoded "Ctrl+Enter" shortcut fired on neither (verified live).
+from PySide6.QtTest import QTest  # noqa: E402
+win.activateWindow()
+_qapp.processEvents()
+fired.clear()
+QTest.keyClick(win, Qt.Key_Return, Qt.ControlModifier)
+_qapp.processEvents()
+ck("Ctrl+Return (main key) fires Translate", "go" in fired, repr(fired))
+fired.clear()
+QTest.keyClick(win, Qt.Key_Enter, Qt.ControlModifier)
+_qapp.processEvents()
+ck("Ctrl+Enter (numpad) fires Translate", "go" in fired, repr(fired))
 
 # Rebind one local action and rebuild: old chord gone, new chord live.
 cfg = C.load()

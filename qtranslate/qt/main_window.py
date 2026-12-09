@@ -189,6 +189,21 @@ class MainWindow(Base):
                 sc.setContext(Qt.ShortcutContext.WindowShortcut)
                 sc.activated.connect(fn)
                 self._local_shortcuts.append(sc)
+                # VK_RETURN is one key on Windows (both the main Return
+                # key and the numpad Enter send it), but Qt splits it
+                # into Key_Return and Key_Enter: a "Ctrl+Return" shortcut
+                # never fires on the numpad Enter and vice versa. The
+                # Translate chord (0x20D) is a Return chord, so it gets
+                # a twin for the numpad key; the old hardcoded shortcut
+                # used "Ctrl+Enter", which matched NEITHER main-keyboard
+                # chord in practice (verified live: Ctrl+Enter did not
+                # translate).
+                if seq.split("+")[-1] == "Return":
+                    twin = QShortcut(
+                        QKeySequence(seq[:-len("Return")] + "Enter"), self)
+                    twin.setContext(Qt.ShortcutContext.WindowShortcut)
+                    twin.activated.connect(fn)
+                    self._local_shortcuts.append(twin)
         except Exception:
             pass
 
