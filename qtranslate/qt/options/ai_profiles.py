@@ -23,6 +23,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QLabel, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
+from .base import OptionsBase, button, combo, hline, label, panel, put
+from ..widgets import HEADING, HEADING_LINE
+from qtranslate_style import DIM
+
 # AiCapability order from AiProfiles.kt / AIPlugin.validateSettings.
 CAPS = [("translation", "Translation"), ("rewrite", "Rewrite"),
         ("summarization", "Summarization"), ("spellCheck", "Spell Check"),
@@ -45,7 +49,7 @@ class AIProfilesDialog(QDialog):
 
     _tested = Signal(object)      # validate_all result -> GUI thread
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, capability=None):
         super().__init__(parent)
         self.setWindowTitle("AI capability profiles")
         self.resize(560, 420)
@@ -58,6 +62,11 @@ class AIProfilesDialog(QDialog):
         self._cap_box = QComboBox(self)
         for cap, label in CAPS:
             self._cap_box.addItem(label, cap)
+        if capability is not None:
+            for i, (cap, _label) in enumerate(CAPS):
+                if cap == capability:
+                    self._cap_box.setCurrentIndex(i)
+                    break
         self._cap_box.currentIndexChanged.connect(self._reload)
         top.addWidget(self._cap_box, 1)
         self._use_default = QCheckBox("Use Default profile", self)
@@ -280,3 +289,43 @@ class AIProfilesDialog(QDialog):
     def _test_done(self, err):
         self._status.setStyleSheet("color:#a33;" if err else "color:#2a2;")
         self._status.setText(err or "All profiles answered.")
+
+
+class AIProfilesPage(OptionsBase):
+    """Sidebar wrapper for the AI capability profiles editor.
+
+    The editor itself stays ``AIProfilesDialog`` (a standalone
+    QDialog with its own layout, not an OptionsBase page): this page
+    only makes it discoverable from the sidebar and searchable, with
+    the same dialog the Internet page's "Per-capability overrides…"
+    button already opens. SEL 11 trails the port-owned pages, after
+    "Comparison".
+    """
+
+    SEL = 11
+
+    def build(self):
+        lst = panel(self, 155, 31, 481, 272)
+        label(lst, 167, 42, "AI capability profiles", color=HEADING,
+              size=12)
+        hline(lst, 42, 320, 608, HEADING_LINE)
+        from PySide6.QtWidgets import QLabel
+        hint = QLabel(
+            "Each AI capability (translation, rewrite, summarization, "
+            "spell check, dictionary, vision) either uses the Default "
+            "profile or overrides its preset, base URL, model, "
+            "temperature, max tokens, headers and API key. Blank "
+            "fields inherit from Default; API keys are stored in "
+            "secrets.json, never in Options.json.")
+        hint.setStyleSheet("QLabel{color:%s;}" % DIM)
+        hint.setWordWrap(True)
+        put(self, hint, 167, 66, 460, 60)
+        label(self, 167, 148, "Open editor on:")
+        caps = [cap_label for _cap, cap_label in CAPS]
+        self._cap_combo = combo(self, 290, 138, 180, caps[0], values=caps)
+        btn = button(self, 167, 175, 200, "Edit capability profiles…",
+                     shadow=True)
+        btn.clicked.connect(
+            lambda: AIProfilesDialog(
+                self, capability=CAPS[
+                    self._cap_combo.currentIndex()][0]).exec())

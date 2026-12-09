@@ -131,6 +131,11 @@ DEFAULT_HOTKEY_DOC = (
 
 # HotKey* names: 17 real entries in Options.json HotKeys section
 # (EnableHotKeys + these 17; verified, no duplicates). Value 0 = unbound.
+# These seventeen are the NATIVE keys (recovered from the 6.10 binary and
+# pinned by tests/regress_hotkey_option_keys.py) -- do not add to this
+# list. Port-added bindings live in the two lists below, so the native
+# parity pin stays exact while the new actions are still stored in the
+# same HotKeys section, presets and Options page.
 HOTKEY_NAMES = [
     "HotKeySpeechInput", "HotKeyDictionaryClipboard",
     "HotKeyTextRecognition", "HotKeySwitchMouseMode",
@@ -142,6 +147,37 @@ HOTKEY_NAMES = [
     "HotKeyPopupWindow", "HotKeyMainWindow",
 ]
 
+# Port-added GLOBAL actions (registered system-wide by hotkeys.install):
+# SHOW_IMAGES and the two writing actions from the Kotlin reference.
+# Their defaults are the reference's (HotkeyBinding.DEFAULTS /
+# HotkeyPresets.MODERN); the writing actions are deliberately unbound
+# upstream, so they stay 0 here too.
+HOTKEY_GLOBAL_EXTRA_NAMES = [
+    "HotKeyShowImages",
+    "HotKeyReplaceWithRewrite",
+    "HotKeyReplaceWithSummary",
+]
+
+# Port-added LOCAL actions (window-scoped QShortcuts in the main window,
+# built by MainWindow._rebuild_local_shortcuts -- never registered
+# globally, or they would fire twice: once from the global hook and once
+# from the window shortcut). Defaults are the reference's LOCAL defaults.
+HOTKEY_LOCAL_NAMES = [
+    "HotKeyTranslate",
+    "HotKeyOpenSettings",
+    "HotKeySwapLanguages",
+    "HotKeyClearInput",
+    "HotKeyFocusInput",
+    "HotKeyFocusOutput",
+    "HotKeyFocusExtraOutput",
+    "HotKeyTranslateDocument",
+    "HotKeyCycleTargetLanguage",
+]
+
+# Every HotKey* the port stores, native + port-added.
+ALL_HOTKEY_NAMES = (HOTKEY_NAMES + HOTKEY_GLOBAL_EXTRA_NAMES
+                    + HOTKEY_LOCAL_NAMES)
+
 # Hotkey presets -- ported from .tmp's core/settings/data/HotkeyPresets.kt
 # and ui-swing HotkeyDraftOperations.replacePreset/clearForCustom.
 # LEGACY is HotkeyBinding.DEFAULTS (the classic QTranslate chords);
@@ -149,13 +185,18 @@ HOTKEY_NAMES = [
 # binding cleared -- upstream's "start from scratch" choice, and the
 # state HotkeyPresets.identify reports for any hand-edited set.
 #
-# Only .tmp GLOBAL actions with a native HotKey* name appear here: the
-# LOCAL-scope .tmp actions already live as fixed QShortcuts in
-# qt/main_window.py, and binding them system-wide a second time would
-# fire both. HotKeyListenTranslation (the port's second listen gesture,
-# no .tmp action) stays unbound so the two never share a chord. Values
-# use the Options.json packing (mods << 8) | vk -- mods 1=Alt 2=Ctrl
-# 4=Shift 8=Win; bit15 is the "Double" prefix carried by HotKeyMainWindow.
+# Scope split (P1): the native GLOBAL actions above, plus the port-added
+# GLOBAL actions and the LOCAL actions (window-scoped, never registered
+# system-wide -- binding a local action globally would fire it twice:
+# once from the global hook and once from the window QShortcut).
+# HotKeyListenTranslation (the port's second listen gesture, no .tmp
+# action) stays unbound so the two never share a chord. Values use the
+# Options.json packing (mods << 8) | vk -- mods 1=Alt 2=Ctrl 4=Shift
+# 8=Win; bit15 is the "Double" prefix carried by HotKeyMainWindow.
+# Collision notes (reference HotkeyPresets): MODERN's popup takes
+# Ctrl+Shift+Q, so SHOW_IMAGES moves to Ctrl+Shift+I there; MODERN's
+# dictionary takes Ctrl+Shift+D, so the local document action moves to
+# Ctrl+Shift+F there.
 HOTKEY_PRESETS = {
     "LEGACY": {
         "HotKeyMainWindow": 0x8000,       # Double Ctrl, no chord
@@ -164,6 +205,16 @@ HOTKEY_PRESETS = {
         "HotKeyTextRecognition": 0x249,   # Ctrl+I
         "HotKeyReplaceSelection": 0x654,  # Ctrl+Shift+T
         "HotKeyDictionary": 0x244,        # Ctrl+D
+        "HotKeyShowImages": 0x651,        # Ctrl+Shift+Q
+        "HotKeyTranslate": 0x20D,         # Ctrl+Enter
+        "HotKeyOpenSettings": 0x2BC,      # Ctrl+,
+        "HotKeySwapLanguages": 0x653,     # Ctrl+Shift+S
+        "HotKeyClearInput": 0x658,        # Ctrl+Shift+X
+        "HotKeyFocusInput": 0x131,        # Alt+1
+        "HotKeyFocusOutput": 0x132,       # Alt+2
+        "HotKeyFocusExtraOutput": 0x133,  # Alt+3
+        "HotKeyTranslateDocument": 0x644,  # Ctrl+Shift+D
+        "HotKeyCycleTargetLanguage": 0x24C,  # Ctrl+L
     },
     "MODERN": {
         "HotKeyMainWindow": 0x8000,
@@ -172,30 +223,48 @@ HOTKEY_PRESETS = {
         "HotKeyTextRecognition": 0x64F,   # Ctrl+Shift+O
         "HotKeyReplaceSelection": 0x652,  # Ctrl+Shift+R
         "HotKeyDictionary": 0x644,        # Ctrl+Shift+D
+        "HotKeyShowImages": 0x649,        # Ctrl+Shift+I
+        "HotKeyTranslate": 0x20D,         # Ctrl+Enter
+        "HotKeyOpenSettings": 0x2BC,      # Ctrl+,
+        "HotKeySwapLanguages": 0x653,     # Ctrl+Shift+S
+        "HotKeyClearInput": 0x658,        # Ctrl+Shift+X
+        "HotKeyFocusInput": 0x131,        # Alt+1
+        "HotKeyFocusOutput": 0x132,       # Alt+2
+        "HotKeyFocusExtraOutput": 0x133,  # Alt+3
+        "HotKeyTranslateDocument": 0x646,  # Ctrl+Shift+F
+        "HotKeyCycleTargetLanguage": 0x24C,  # Ctrl+L
     },
     # CUSTOM clears every binding, HotKeyMainWindow's Double prefix
     # included (upstream clearForCustom drops isDoubleCtrlEnabled too).
+    # The writing actions are unbound in every preset (upstream leaves
+    # them deliberately unassigned); they are user-bindable rows only.
     "CUSTOM": {},
 }
 HOTKEY_PRESET_ORDER = ("LEGACY", "MODERN", "CUSTOM")
 
 
 def hotkey_preset_values(kind: str) -> dict:
-    """Every HotKey* name -> the preset's dword (0 = unbound)."""
+    """Every HotKey* name -> the preset's dword (0 = unbound).
+
+    Covers ALL_HOTKEY_NAMES (native 17 + port-added global/local), so a
+    fresh install and a preset apply both carry the new defaults."""
     preset = HOTKEY_PRESETS.get(kind) or {}
-    return {name: preset.get(name, 0) for name in HOTKEY_NAMES}
+    return {name: preset.get(name, 0) for name in ALL_HOTKEY_NAMES}
 
 
-def hotkey_preset_kind(hotkeys: dict) -> str:
+def hotkey_preset_kind(hotkeys: dict, names=None) -> str:
     """Which preset a HotKeys section's bindings match (.tmp
-    HotkeyPresets.identify): LEGACY or MODERN on an exact match over all
-    seventeen bindings, CUSTOM for anything else -- a hand-edited set
-    included."""
+    HotkeyPresets.identify): LEGACY or MODERN on an exact match over the
+    given names (all of them by default), CUSTOM for anything else -- a
+    hand-edited set included. ``names`` lets callers identify from the
+    native 17 alone, e.g. when backfilling keys added after the file
+    was written."""
     hk = hotkeys or {}
+    names = list(names) if names is not None else list(ALL_HOTKEY_NAMES)
     for kind in ("LEGACY", "MODERN"):
         want = hotkey_preset_values(kind)
         if all(int(hk.get(name, 0) or 0) == want[name]
-               for name in HOTKEY_NAMES):
+               for name in names):
             return kind
     return "CUSTOM"
 
@@ -207,6 +276,73 @@ def apply_hotkey_preset(hotkeys: dict, kind: str) -> dict:
     out = dict(hotkeys or {})
     out.update(hotkey_preset_values(kind))
     return out
+
+
+def backfill_hotkeys(hotkeys: dict) -> dict:
+    """Fill HotKey* names missing from an existing HotKeys section.
+
+    Files written before the port-added bindings existed lack the new
+    keys; without this they stay unbound for upgraders even though a
+    fresh install gets the defaults. Only ABSENT keys are filled, never
+    an existing binding. The fill values come from the preset the file's
+    native 17 keys already identify as (LEGACY/MODERN); a hand-edited
+    (CUSTOM) set gets 0/unbound for the new keys instead of a preset
+    the user never chose. Mutates and returns the dict."""
+    hk = hotkeys or {}
+    missing = [n for n in ALL_HOTKEY_NAMES if n not in hk]
+    if not missing:
+        return hk
+    kind = hotkey_preset_kind(hk, names=HOTKEY_NAMES)
+    vals = (hotkey_preset_values(kind) if kind in ("LEGACY", "MODERN")
+            else {n: 0 for n in ALL_HOTKEY_NAMES})
+    for name in missing:
+        hk[name] = vals[name]
+    return hk
+
+
+# QKeySequence names for the packed VKs that are not plain ASCII
+# (Qt's key names: "PgDown" not "PgDn", "PrintScreen" not
+# "Print Screen", "NumLock" not "Num Lock"; OEM keys by glyph).
+_QT_VK_NAMES = {0x08: "Backspace", 0x09: "Tab", 0x0D: "Return",
+                0x1B: "Esc", 0x20: "Space", 0x2E: "Delete",
+                0x21: "PgUp", 0x22: "PgDown", 0x23: "End",
+                0x24: "Home", 0x25: "Left", 0x26: "Up",
+                0x27: "Right", 0x28: "Down", 0x2C: "PrintScreen",
+                0x2D: "Insert", 0x90: "NumLock",
+                0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-",
+                0xBE: ".", 0xBF: "/", 0xC0: "`", 0xDB: "[",
+                0xDC: "\\", 0xDD: "]", 0xDE: "'"}
+
+
+def hotkey_qt_sequence(code: int) -> str:
+    """Packed hotkey dword -> a QKeySequence string ("Ctrl+Shift+S").
+
+    The local (window-scoped) shortcuts are built from the stored
+    dword, so the Hotkeys page can rebind them; this is the dword ->
+    Qt-string form of :func:`hotkey_combo`. Returns "" for an unbound
+    dword or a VK Qt cannot name."""
+    if not code or not (code & 0xFFF):
+        return ""
+    mods = (code >> 8) & 0xF
+    vk = code & 0xFF
+    parts = []
+    if mods & 2:
+        parts.append("Ctrl")
+    if mods & 4:
+        parts.append("Shift")
+    if mods & 1:
+        parts.append("Alt")
+    if mods & 8:
+        parts.append("Meta")
+    if vk in _QT_VK_NAMES:
+        parts.append(_QT_VK_NAMES[vk])
+    elif 0x70 <= vk <= 0x87:      # VK_F1..VK_F24
+        parts.append("F%d" % (vk - 0x6F))
+    elif 0x20 <= vk < 0x7F:
+        parts.append(chr(vk))
+    else:
+        return ""
+    return "+".join(parts)
 
 
 # Full defaults verified vs real Options.json (missing keys fall back
@@ -558,6 +694,14 @@ def load(path: str | None = None) -> dict:
                 save(cfg)
         except Exception:
             pass
+    # Backfill port-added HotKey* names missing from a file written
+    # before they existed (in memory only -- the next save persists
+    # them). Existing bindings are never touched.
+    try:
+        if isinstance(cfg.get("HotKeys"), dict):
+            backfill_hotkeys(cfg["HotKeys"])
+    except Exception:
+        pass
     return cfg
 
 

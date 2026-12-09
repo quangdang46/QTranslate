@@ -344,20 +344,25 @@ def _pdf_pages_text(path):
     return pages, reader
 
 
-def _pdf_has_images(reader) -> bool:
-    for page in reader.pages:
-        try:
-            res = page.get("/Resources") or {}
-            xo = res.get("/XObject") or {}
-            for name, obj in xo.items():
-                try:
-                    if obj.get_object().get("/Subtype") == "/Image":
-                        return True
-                except Exception:
-                    continue
-        except Exception:
-            continue
+def _pdf_page_has_images(page) -> bool:
+    """Per-page variant of _pdf_has_images: the OCR fallback only
+    renders pages that actually carry an image to read."""
+    try:
+        res = page.get("/Resources") or {}
+        xo = res.get("/XObject") or {}
+        for name, obj in xo.items():
+            try:
+                if obj.get_object().get("/Subtype") == "/Image":
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        return False
     return False
+
+
+def _pdf_has_images(reader) -> bool:
+    return any(_pdf_page_has_images(p) for p in reader.pages)
 
 
 def _require_pdf_text(pages, has_images):
@@ -371,9 +376,78 @@ def _require_pdf_text(pages, has_images):
     raise DocumentTranslationError(msg)
 
 
+def _ocr_error_message(detail, page_no):
+    """Honest DocumentTranslationError for a failed OCR run: name
+    what is missing (rate-limit / tesseract / unreachable) instead
+    of claiming the page was read."""
+    if "429" in detail:
+        return ("OCR service rate-limited (HTTP 429) on page %d. "
+                "Wait a minute or set your own OCR API key in "
+                "Options → Advanced → OCR API key." % page_no)
+    if "tesseract is not installed" in detail:
+        return ("OCR unavailable on page %d: tesseract is not "
+                "installed and the OCR service could not be reached. "
+                "Install tesseract, or set a valid OCR API key in "
+                "Options → Advanced → OCR API key." % page_no)
+    return ("OCR unavailable on page %d (%s). Install tesseract, or "
+            "set a valid OCR API key in Options → Advanced → OCR "
+            "API key." % (page_no, detail))
+
+
+def _ocr_blank_pages(path, pages, reader, sl, ocr_api_key, ocr_lang,
+                     on_progress, is_cancelled=None):
+    """Per-page OCR fallback for scanned pages (text-only mode).
+
+    Only pages with no extractable text AND embedded images are
+    OCRed; a page whose OCR returns "" stays blank, and a page with
+    no images is left alone (nothing to read). ``ocr_lang`` is an
+    ocr.space 3-letter code; when ``sl`` is a real source code it
+    wins (mapped via ocr_language), when ``sl`` is "auto" the passed
+    ``ocr_lang`` is used -- OCR cannot auto-detect through this API.
+    """
+    from qtranslate.services.ocr import ocr_language, ocr_text
+    blank = [i for i, p in enumerate(pages)
+             if not p.strip()
+             and _pdf_page_has_images(reader.pages[i])]
+    if not blank:
+        return
+    if sl in (None, "", "auto", "AUTO"):
+        lang = ocr_lang or "eng"
+    else:
+        lang = ocr_language(sl)
+    total = len(pages)
+    for n, i in enumerate(blank):
+        if is_cancelled and is_cancelled():
+            raise DocumentCancelled()
+        _progress(on_progress, n, len(blank),
+                  "OCR page %d/%d…" % (i + 1, total))
+        try:
+            from qtranslate import pdf_layout as _PL
+            png = _PL._render_page_png(path, i)
+        except ImportError as e:
+            raise DocumentTranslationError(
+                "OCR needs pypdfium2 and Pillow to render the "
+                "scanned page (%s)." % e)
+        try:
+            text = ocr_text(png, api_key=ocr_api_key, lang=lang)
+        except RuntimeError as e:
+            raise DocumentTranslationError(
+                _ocr_error_message(str(e), i + 1))
+        if text and text.strip():
+            pages[i] = text.strip()
+        _progress(on_progress, n + 1, len(blank),
+                  "OCR page %d/%d…" % (i + 1, total))
+
+
 def _translate_pdf_text_only(path, out, translator, sl, tl,
-                             on_progress, is_cancelled=None):
+                             on_progress, is_cancelled=None,
+                             ocr_fallback=False,
+                             ocr_api_key="helloworld",
+                             ocr_lang="eng"):
     pages, reader = _pdf_pages_text(path)
+    if ocr_fallback:
+        _ocr_blank_pages(path, pages, reader, sl, ocr_api_key,
+                         ocr_lang, on_progress, is_cancelled)
     _require_pdf_text(pages, _pdf_has_images(reader))
     idxs = [i for i, p in enumerate(pages) if p.strip()]
     total = len(idxs)
@@ -391,12 +465,21 @@ def _translate_pdf_text_only(path, out, translator, sl, tl,
 
 def translate_document(input_path, output_path, sl, tl,
                        translator, fmt=None, pdf_mode="text_only",
-                       on_progress=None, is_cancelled=None):
+                       on_progress=None, is_cancelled=None,
+                       ocr_fallback=False, ocr_api_key="helloworld",
+                       ocr_lang="eng"):
     """DocumentTranslationUseCase.invoke.
 
     ``translator`` is a ``fn(text, sl_code, tl_code) -> str`` callable
     (the registry's ``_t_*`` shape). ``sl``/``tl`` are language codes;
     ``tl`` must not be AUTO upstream -- enforced here too.
+    ``ocr_fallback`` (PDF text-only only) runs OCR on blank pages
+    that carry images; ``ocr_lang`` is an ocr.space 3-letter code
+    used when ``sl`` is "auto". Default False so a scanned PDF keeps
+    its honest refusal unless the caller opts in. Layout-aware mode
+    keeps refusing scanned PDFs -- the dialog falls back to
+    text-only + OCR there, because a scanned page has no text blocks
+    to overlay.
     """
     if tl in (None, "", "auto", "AUTO"):
         raise DocumentTranslationError(
@@ -442,7 +525,9 @@ def translate_document(input_path, output_path, sl, tl,
                     raise DocumentTranslationError(str(e))
             else:
                 _translate_pdf_text_only(input_path, tmp, translator,
-                                         sl, tl, **kw)
+                                         sl, tl, ocr_fallback=ocr_fallback,
+                                         ocr_api_key=ocr_api_key,
+                                         ocr_lang=ocr_lang, **kw)
         elif fmt == "text":
             _translate_text(input_path, tmp, translator, sl, tl, **kw)
         elif fmt == "srt":

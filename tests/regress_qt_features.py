@@ -188,13 +188,14 @@ try:
         app._persist_language = _real_persist
         app.on_go = _real_go
 
-    # --- 4. the Options dialog and its eleven pages ----------------------
-    # Nine native pages plus Extensions and Comparison, the port's own
-    # (native has neither an extension system nor a comparison feature
-    # to copy the pages from).
+    # --- 4. the Options dialog and its twelve pages ----------------------
+    # Nine native pages plus Extensions, Comparison and AI Profiles,
+    # the port's own (native has neither an extension system nor a
+    # comparison feature to copy the pages from, and the AI editor
+    # dialog had no sidebar entry at all).
     from qtranslate.qt import options as opt
 
-    ck("the Options dialog knows all eleven pages", len(opt.PAGES) == 11,
+    ck("the Options dialog knows all twelve pages", len(opt.PAGES) == 12,
        str(sorted(opt.PAGES)))
     for name, cls in sorted(opt.PAGES.items()):
         try:

@@ -98,12 +98,20 @@ ck("primary enabled after input", dlg.primary.isEnabled())
 
 dlg.open_with(pdf_in)
 ck("pdf input shows the pdf row", dlg.pdf_row.isVisible())
+ck("ocr box defaults checked", dlg.ocr_box.isChecked())
 # default combo index is Text-only -> .txt output
 dlg.pdf_mode.setCurrentIndex(1)
 dlg._suggest_output()
 ck("pdf text-only suggests .txt", dlg._output.endswith(".translated.txt"),
    dlg._output)
+# layout-aware + OCR ticked falls back to text-only + OCR (.txt):
+# a scanned page has no blocks to overlay.
 dlg.pdf_mode.setCurrentIndex(0)
+dlg._suggest_output()
+ck("layout-aware + ocr suggests .txt (fallback)",
+   dlg._output.endswith(".translated.txt"), dlg._output)
+# layout-aware with OCR off keeps the .pdf suggestion.
+dlg.ocr_box.setChecked(False)
 dlg._suggest_output()
 ck("pdf layout-aware suggests .pdf", dlg._output.endswith(".translated.pdf"),
    dlg._output)
@@ -187,6 +195,41 @@ if calls:
        str(calls[0][0][1]))
     ck("finished flipped to Open", dlg.primary.text() == "Open",
        dlg.primary.text())
+
+# -- worker path (pdf + OCR): kwargs reach translate_document ------
+# The fake app has no _ocr_settings, so the dialog must fall back
+# to the demo key / eng instead of crashing.
+calls.clear()
+_orig_tdoc = DOC.translate_document
+try:
+    DOC.translate_document = lambda *a, **kw: (
+        calls.append((a, kw)) or a[1])
+    dlg.open_with(pdf_in)
+    dlg.pdf_mode.setCurrentIndex(1)          # text-only
+    dlg.ocr_box.setChecked(True)
+    dlg._output = os.path.join(tmp, "pdf-out.txt")
+    dlg.out_field.setText(dlg._output)
+    dlg._start()
+    import time
+    for _ in range(100):
+        if not dlg._running:
+            break
+        time.sleep(0.02)
+        qapp.processEvents()
+    qapp.processEvents()
+finally:
+    DOC.translate_document = _orig_tdoc
+ck("pdf worker ran translate_document", len(calls) == 1, str(calls))
+if calls:
+    kw = calls[0][1]
+    ck("pdf worker passes ocr_fallback=True",
+       kw.get("ocr_fallback") is True, str(kw))
+    ck("pdf worker passes demo key without _ocr_settings",
+       kw.get("ocr_api_key") == "helloworld", str(kw))
+    ck("pdf worker passes ocr_lang eng",
+       kw.get("ocr_lang") == "eng", str(kw))
+    ck("pdf worker passes text_only mode",
+       kw.get("pdf_mode") == "text_only", str(kw))
 
 if fail:
     print("FAIL %d" % len(fail))

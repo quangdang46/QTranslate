@@ -145,6 +145,30 @@ if __name__ == "__main__":
     print("menu 1 first label:", menu_labels(vi, 1)[0])
 
 
+# UI languages that read right-to-left. The pack's LanguageCode is the
+# authority ("fa-ir" carries a region suffix; Hebrew ships under the
+# legacy code "iw"). No direction metadata exists in any pack -- this
+# set is the port's own, verified against the shipped packs.
+RTL_LANGS = {"ar", "fa", "he", "iw", "ur"}
+
+
+def ui_is_rtl() -> bool:
+    """True when the configured UI language reads right-to-left.
+
+    Pure (no Qt): reads the pack's LanguageCode and strips any region
+    suffix. The text itself needs nothing -- Qt applies the Unicode
+    bidi algorithm per paragraph, so Arabic/Hebrew content already
+    renders correctly. This only decides the *chrome* direction
+    (layout-managed dialogs); the absolute-positioned main window and
+    Options pages are NOT mirrored by it -- that is a follow-up with
+    mirrored-geometry screenshots, not this flag."""
+    try:
+        code = str(ui_pack().get("LanguageCode") or "").strip().lower()
+    except Exception:
+        return False
+    return code.split("-")[0] in RTL_LANGS
+
+
 def ui_pack(locales_dir: str = LOCALES_DIR) -> dict:
     """The pack for the configured UI language (``General.LocaleFoderName``).
 

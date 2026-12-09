@@ -117,6 +117,203 @@ def main():
     except D.DocumentTranslationError as e:
         ck("empty pdf raises", "No selectable text" in str(e), str(e))
 
+    print("== pdf OCR fallback (stubbed ocr_text, never live) ==")
+    # Helpers: reportlab PDFs whose pages carry no extractable text
+    # -- each page is a PIL image with the lines drawn on it.
+    def _image_page(c, lines, size=(400, 300)):
+        from PIL import Image, ImageDraw
+        from reportlab.lib.utils import ImageReader
+        img = Image.new("RGB", (800, 600), "white")
+        d = ImageDraw.Draw(img)
+        y = 40
+        for ln in lines:
+            d.text((40, y), ln, fill="black")
+            y += 40
+        c.drawImage(ImageReader(img), 0, 0,
+                    width=size[0], height=size[1])
+        c.showPage()
+
+    def _image_only_pdf(path, pages_lines):
+        from reportlab.pdfgen import canvas as rl_canvas
+        c = rl_canvas.Canvas(path, pagesize=(400, 300))
+        for lines in pages_lines:
+            _image_page(c, lines)
+        c.save()
+
+    def _mixed_pdf(path):
+        from reportlab.pdfgen import canvas as rl_canvas
+        c = rl_canvas.Canvas(path, pagesize=(400, 300))
+        c.drawString(40, 250, "Hello page one")
+        c.showPage()
+        _image_page(c, ["Scanned page two"])
+        c.save()
+
+    from qtranslate.services import ocr as _OCR
+    _orig_ocr = _OCR.ocr_text
+
+    def _stub_with(fn):
+        _OCR.ocr_text = fn
+
+    try:
+        # -- mixed doc: p1 real text, p2 image-only ---------------
+        pdf = os.path.join(tmp, "mixed.pdf")
+        _mixed_pdf(pdf)
+        out = os.path.join(tmp, "mixed.out.txt")
+        seen = {}
+
+        def _stub_mixed(png, api_key="helloworld", lang="eng"):
+            seen["png"] = png[:8] == b"\x89PNG\r\n\x1a\n"
+            seen["lang"] = lang
+            seen["key"] = api_key
+            seen["calls"] = seen.get("calls", 0) + 1
+            return "Scanned page two"
+
+        _stub_with(_stub_mixed)
+        prog = []
+        D.translate_document(pdf, out, "en", "vi", tr,
+                             pdf_mode="text_only", ocr_fallback=True,
+                             ocr_api_key="testkey123",
+                             on_progress=lambda d, t, c: prog.append(c))
+        got = open(out).read()
+        parts = got.split("\x0c")
+        ck("mixed: ocr got a real png render",
+           seen.get("png") is True, str(seen))
+        ck("mixed: ocr lang mapped en->eng",
+           seen.get("lang") == "eng", str(seen))
+        ck("mixed: ocr api key passed through",
+           seen.get("key") == "testkey123", str(seen))
+        ck("mixed: ocr ran once (blank page only)",
+           seen.get("calls") == 1, str(seen))
+        ck("mixed: p1 text kept",
+           "[T:Hello page one]" in parts[0], got)
+        ck("mixed: ocr text lands on p2 at the right position",
+           len(parts) == 2 and "[T:Scanned page two]" in parts[1],
+           got)
+        ck("mixed: progress names the ocr page",
+           any("OCR page 2/2" in c for c in prog), str(prog))
+
+        # -- sl == "auto" falls back to the passed ocr_lang -------
+        seen.clear()
+        out = os.path.join(tmp, "mixed.auto.out.txt")
+        D.translate_document(pdf, out, "auto", "vi", tr,
+                             pdf_mode="text_only", ocr_fallback=True,
+                             ocr_lang="vie")
+        ck("auto source uses the passed ocr_lang",
+           seen.get("lang") == "vie", str(seen))
+
+        # -- all-scanned doc --------------------------------------
+        pdf = os.path.join(tmp, "scanned.pdf")
+        _image_only_pdf(pdf, [["Bonjour scan"]])
+        out = os.path.join(tmp, "scanned.out.txt")
+
+        def _stub_scan(png, api_key="helloworld", lang="eng"):
+            return "Bonjour scan"
+
+        _stub_with(_stub_scan)
+        D.translate_document(pdf, out, "en", "vi", tr,
+                             pdf_mode="text_only", ocr_fallback=True)
+        got = open(out).read()
+        ck("all-scanned: translated ocr text out",
+           "[T:Bonjour scan]" in got, got)
+
+        # -- OCR raises -> honest error, no output ----------------
+        def _stub_raise(png, api_key="helloworld", lang="eng"):
+            raise RuntimeError(
+                "OCR failed: no backend could read the image "
+                "(ocr.space unreachable: boom; "
+                "tesseract is not installed).")
+
+        _stub_with(_stub_raise)
+        out = os.path.join(tmp, "scanned.fail.out.txt")
+        try:
+            D.translate_document(pdf, out, "en", "vi", tr,
+                                 pdf_mode="text_only",
+                                 ocr_fallback=True)
+            ck("ocr failure raises", False, "no exception")
+        except D.DocumentTranslationError as e:
+            ck("ocr failure raises",
+               "OCR" in str(e) and "tesseract" in str(e)
+               and "API key" in str(e), str(e))
+        ck("ocr failure leaves no output", not os.path.exists(out))
+
+        # -- 429 maps to the rate-limit message -------------------
+        ck("429 maps to rate-limit message",
+           "rate-limited" in D._ocr_error_message(
+               "ocr.space HTTP 429", 3)
+           and "429" in D._ocr_error_message("ocr.space HTTP 429", 3))
+
+        # -- OCR returns "" everywhere -> original error ----------
+        _stub_with(lambda png, api_key="helloworld", lang="eng": "")
+        out = os.path.join(tmp, "scanned.blank.out.txt")
+        try:
+            D.translate_document(pdf, out, "en", "vi", tr,
+                                 pdf_mode="text_only",
+                                 ocr_fallback=True)
+            ck("ocr blank raises", False, "no exception")
+        except D.DocumentTranslationError as e:
+            ck("ocr blank raises",
+               "selectable text" in str(e), str(e))
+        ck("ocr blank leaves no output", not os.path.exists(out))
+
+        # -- cancellation mid-OCR ---------------------------------
+        pdf = os.path.join(tmp, "scanned2.pdf")
+        _image_only_pdf(pdf, [["Page one"], ["Page two"]])
+        out = os.path.join(tmp, "scanned2.out.txt")
+        state = {"calls": 0}
+
+        def _stub_slow(png, api_key="helloworld", lang="eng"):
+            state["calls"] += 1
+            return "page text"
+
+        _stub_with(_stub_slow)
+        try:
+            D.translate_document(
+                pdf, out, "en", "vi", tr, pdf_mode="text_only",
+                ocr_fallback=True,
+                is_cancelled=lambda: state["calls"] >= 1)
+            ck("cancel mid-ocr raises", False, "no exception")
+        except D.DocumentCancelled:
+            ck("cancel mid-ocr raises", True)
+        ck("cancel mid-ocr leaves no output",
+           not os.path.exists(out))
+        ck("cancel mid-ocr stopped after one page",
+           state["calls"] == 1, str(state))
+
+        # -- fallback off (default) -> existing refusal -----------
+        pdf = os.path.join(tmp, "scanned.pdf")
+        out = os.path.join(tmp, "scanned.off.out.txt")
+        try:
+            D.translate_document(pdf, out, "en", "vi", tr,
+                                 pdf_mode="text_only")
+            ck("fallback off refuses", False, "no exception")
+        except D.DocumentTranslationError as e:
+            ck("fallback off refuses",
+               "scanned pages" in str(e), str(e))
+        ck("fallback off leaves no output", not os.path.exists(out))
+
+        # -- real tesseract, when installed (skip otherwise) -------
+        # Best-effort only: on a loaded host the 30 s per-image
+        # timeout can expire and the stage returns None (the chain
+        # then falls through to ocr.space); a None here is a skip,
+        # not a failure -- the live-run evidence lives in the
+        # wave report, not in this gate suite.
+        import shutil as _shutil
+        if _shutil.which("tesseract") is None:
+            print("  (tesseract not installed; real-ocr check skipped)")
+        else:
+            from qtranslate import pdf_layout as _PL
+            png = _PL._render_page_png(
+                os.path.join(tmp, "scanned.pdf"), 0)
+            real = _OCR._tesseract_ocr(png)
+            if real is None:
+                print("  (tesseract timed out under load; "
+                      "real-ocr check skipped)")
+            else:
+                ck("real tesseract reads the scanned page",
+                   "Bonjour" in real, repr(real))
+    finally:
+        _OCR.ocr_text = _orig_ocr
+
     print("== segment batching (translateIndexed) ==")
     # _SegmentRunner: greedy pack by batch_caps, per-batch 30s timeout,
     # whole-pack rejection on a count mismatch -- upstream

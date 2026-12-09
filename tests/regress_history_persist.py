@@ -74,6 +74,24 @@ try:
     ck("a RESTARTED app restores the history",
        [e[2] for e in app2.history] == ["GOOGLE:hello", "DEEPL:morning"],
        str(app2.history))
+    # --- 1b. the language pair survives the restart too ---------------
+    # Writers used to truncate entries to [:4], so after a restart no
+    # entry had a pair and every export showed empty language slots.
+    ck("the language pair survives a restart",
+       [tuple(e[4:]) for e in app2.history] == [("en", "vi"), ("en", "vi")],
+       str(app2.history))
+    # And the Save-as projection carries the pair into the exporters
+    # (same mapping HistoryWindow._save_as builds).
+    from qtranslate import history as _hist
+    _items = [(e[0], e[1], e[4] if len(e) > 4 else "",
+               e[2], e[5] if len(e) > 5 else "") for e in app2.history]
+    ck("exported CSV carries the language pair",
+       '"en"' in _hist.csv_export(_items)
+       and '"vi"' in _hist.csv_export(_items),
+       _hist.csv_export(_items)[:120])
+    ck("exported TXT carries the language pair",
+       "en to vi" in _hist.txt_export(_items),
+       _hist.txt_export(_items)[:120])
 
     # --- 2. clear and delete persist too -------------------------------
     from qtranslate.qt.history_window import HistoryWindow

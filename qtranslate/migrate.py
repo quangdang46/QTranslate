@@ -244,9 +244,14 @@ def _write_datastore(path: str, entries, config_json: str) -> None:
 # HotKeys.HotKey* name -> Kotlin HotkeyAction. Only actions with a real
 # semantic counterpart are listed; the remaining Python hotkeys
 # (SpeechInput, DictionaryClipboard, SwitchMouseMode, the two extra
-# clipboard-translate variants, ConvertTextLayout, Keyboard) and the
-# Kotlin-only actions (SHOW_IMAGES, FOCUS_*, CLEAR_INPUT, SWAP_LANGUAGES,
-# OPEN_SETTINGS, TRANSLATE_DOCUMENT, CYCLE_TARGET_LANGUAGE) are left as-is.
+# clipboard-translate variants, ConvertTextLayout, Keyboard) are left
+# as-is. The Kotlin-only actions (SHOW_IMAGES, FOCUS_*, CLEAR_INPUT,
+# SWAP_LANGUAGES, OPEN_SETTINGS, TRANSLATE_DOCUMENT,
+# CYCLE_TARGET_LANGUAGE) are now implemented in the port (P1 scope
+# split) and mapped below. Note HotKeyTranslateClipboard -> TRANSLATE
+# predates the local HotKeyTranslate: the Kotlin TRANSLATE action is
+# the LOCAL translate-now, so the local name maps to it too and the
+# clipboard variant keeps its legacy mapping.
 _PY_TO_KT_ACTION = {
     "HotKeyPopupWindow": "SHOW_QUICK_TRANSLATE",
     "HotKeyMainWindow": "SHOW_MAIN_WINDOW",
@@ -258,6 +263,16 @@ _PY_TO_KT_ACTION = {
     "HotKeyListenText": "LISTEN_TO_TEXT",
     "HotKeyTextRecognition": "OPEN_OCR",
     "HotKeyHistory": "SHOW_HISTORY",
+    "HotKeyShowImages": "SHOW_IMAGES",
+    "HotKeyTranslate": "TRANSLATE",
+    "HotKeySwapLanguages": "SWAP_LANGUAGES",
+    "HotKeyOpenSettings": "OPEN_SETTINGS",
+    "HotKeyClearInput": "CLEAR_INPUT",
+    "HotKeyFocusInput": "FOCUS_INPUT",
+    "HotKeyFocusOutput": "FOCUS_OUTPUT",
+    "HotKeyFocusExtraOutput": "FOCUS_EXTRA_OUTPUT",
+    "HotKeyTranslateDocument": "TRANSLATE_DOCUMENT",
+    "HotKeyCycleTargetLanguage": "CYCLE_TARGET_LANGUAGE",
 }
 
 # Reverse map; LISTEN_TO_TEXT feeds both Python names (they are duplicate

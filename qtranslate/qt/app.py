@@ -162,13 +162,35 @@ def _save_history(items):
         # a crash mid-write must not leave a truncated History.json.
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            # [:4] keeps the history window's favourite flag -- [:3]
-            # stripped every star on the next translation (history
-            # audit). Legacy 3-slot entries still round-trip.
-            json.dump([list(x)[:4] for x in list(items)[-HISTORY_LIMIT:]],
+            # [:6] keeps the history window's favourite flag (slot 3)
+            # and the language pair (slots 4/5) -- [:4] dropped the
+            # pair on every push, so exports after a restart had empty
+            # language slots. Legacy 3-/4-slot entries still round-trip.
+            json.dump([list(x)[:6] for x in list(items)[-HISTORY_LIMIT:]],
                       fh, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:                       # noqa: BLE001 -- read-only disk
+        pass
+
+
+def _apply_ui_direction():
+    """Pin the layout direction to the chosen UI language.
+
+    Qt auto-detects direction from the system locale; this pins it to
+    the language the user picked in Options instead. Only
+    layout-managed dialogs flip (document dialog, About, ...); the
+    absolute-positioned main window and Options pages are NOT mirrored
+    -- mirroring them needs transformed put() geometry and
+    screenshot verification, tracked as a follow-up issue. Called
+    after the QApplication exists, mirroring _apply_ui_scale()'s
+    "read config once before widgets exist" pattern."""
+    try:
+        from qtranslate.locale import ui_is_rtl
+        from PySide6.QtCore import Qt
+        QApplication.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if ui_is_rtl()
+            else Qt.LayoutDirection.LeftToRight)
+    except Exception:
         pass
 
 
@@ -203,6 +225,7 @@ class QtApp:
     def __init__(self, argv=None):
         _apply_ui_scale()
         self.qapp = QApplication.instance() or QApplication(argv or [])
+        _apply_ui_direction()
         apply_style(self.qapp)
         self.service = "google"
         self.source = "auto"
@@ -1274,9 +1297,8 @@ class QtApp:
         # History window owns slot 3 (the favourite flag) and reads
         # entry[:3]; slots 4/5 carry the language pair the entry was
         # translated with so history nav can restore the combos. They
-        # ride in memory only -- _save_history still writes [:4], so a
-        # persisted entry simply has no pair and nav falls back to the
-        # live one (the HistorySnapshot shape is qt-mef's bead).
+        # are persisted by _save_history ([:6]) and exported by
+        # HistoryWindow._save_as, so the pair survives a restart.
         # getattr, not attribute access: tests drive push_hist on bare
         # stubs that carry only `history` (regress_enable_history).
         if src_lang is None:
@@ -3590,13 +3612,24 @@ class QtApp:
         if not getattr(res, "ok", False):
             _dbg("replace: skipped -- translation failed")
             return
-        payload = (res.text or "").strip()
+        if self._replace_with_text(text, res.text or ""):
+            self.push_hist(self.service, text[:2000], res.text[:4000])
+
+    def _replace_with_text(self, text, payload):
+        """Type ``payload`` over the selection (UI thread).
+
+        Shared by the translate-replace hotkey and the AI
+        rewrite/summary hotkeys. NEVER types an empty or placeholder
+        result into the user's document: typing a failure string over
+        a selection is data loss, not a replacement. Returns True when
+        the text was sent to the synthesizer."""
+        payload = (payload or "").strip()
         if not payload or payload.startswith("[") \
                 or payload.startswith("No data returned"):
             _dbg("replace: skipped -- empty/placeholder result")
-            return
+            return False
         # The retype goes through sendkeys: True delivered, False when
-        # there is no synthesizer (off Windows) -- never a raise.
+        # there is no synthesizer -- never a raise.
         from qtranslate import sendkeys as _SK
         _dbg("replace: typing back len=%d" % len(payload))
         # Native retypes the translation over the selection (SendInput
@@ -3604,9 +3637,166 @@ class QtApp:
         try:
             _ok = _SK.write_text(payload)
             _dbg("replace: write_text -> %s" % (_ok,))
+            return bool(_ok)
         except Exception as exc:               # noqa: BLE001
             _dbg("replace: write_text raised %r" % (exc,))
-        self.push_hist(self.service, text[:2000], res.text[:4000])
+            return False
+
+    def _capture_hotkey_selection(self):
+        """Copy the current selection, or "" when there is none.
+
+        The shared preamble for the selection hotkeys (Ctrl+Q,
+        Alt+W, image search, AI rewrite/summary): foreground-exclusion
+        gate, then copy_selection(), then _prepared_capture(). Returns
+        the cleaned text, "" when nothing was selected or the copy
+        could not be attempted. Never falls back to stale clipboard
+        content -- these actions translate the SELECTION. (Named
+        distinctly from the mouse-drag _capture_selection(x, y).)"""
+        from qtranslate import exclusions as _ex
+        if _ex.foreground_excluded():
+            _dbg("capture: foreground excluded, skip")
+            return ""
+        from qtranslate import selection
+        try:
+            text = (selection.copy_selection() or "").strip()
+        except Exception:
+            text = ""
+        if not text:
+            return ""
+        return self._prepared_capture(text) or ""
+
+    def hotkey_show_images(self):
+        """Global SHOW_IMAGES (Ctrl+Shift+Q legacy): open the image
+        search over the SELECTED text.
+
+        Upstream captures the selection unconditionally for this
+        action (MainGlobalKeyListener SELECTIVE_ACTIONS) -- no
+        mouse-mode mute, unlike Ctrl+Q. A multi-word selection opens
+        the dialog unseeded, the same single-word rule
+        open_image_search applies to the source pane."""
+        def work():
+            text = self._capture_hotkey_selection()
+            if not text:
+                return
+            term = text if " " not in text and "\n" not in text else ""
+            try:
+                self._on_ui(lambda t=term: self.open_image_search(t))
+            except Exception:
+                pass
+        try:
+            self._spawn("show-images", work)
+        except Exception:
+            pass
+
+    def _hotkey_replace_with_ai(self, mode):
+        """Shared worker for the AI rewrite/summary replace hotkeys.
+
+        Captures the selection, runs the AI action on a worker thread,
+        then types the result back over the selection with the same
+        never-type-a-failure guard as Alt+W. Unbound by default
+        upstream; the user binds it on the Hotkeys page."""
+        def work():
+            text = self._capture_hotkey_selection()
+            if not text:
+                return
+            try:
+                config, _engine, _registry = self._core()
+                general = (config.load() or {}).get("General", {}) or {}
+                from qtranslate.services import ai_translate as _AI
+                if mode == "summary":
+                    length = general.get("SummaryLength") or "MEDIUM"
+                    out = _AI.summarize(text, length)
+                else:
+                    style = general.get("RewriteStyle") or "FORMAL"
+                    out = _AI.rewrite(text, style)
+            except Exception as exc:           # noqa: BLE001
+                _dbg("replace-ai: %s failed %r" % (mode, exc))
+                try:
+                    self._on_ui(lambda m=(
+                            "Could not %s the selection: %s"
+                            % (mode, exc)):
+                        self._show_notice(m))
+                except Exception:
+                    pass
+                return
+            try:
+                self._on_ui(lambda t=text, o=out:
+                            self._replace_with_text(t, o))
+            except Exception:
+                pass
+        try:
+            if not self._spawn_translation("replace-ai", work):
+                try:
+                    self._on_ui(lambda: self._show_notice(
+                        "Translation already running — please wait for "
+                        "it to finish."))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def hotkey_replace_with_rewrite(self):
+        """Global REPLACE_WITH_REWRITE: AI-rewrite the selection in
+        place (unbound by default)."""
+        self._hotkey_replace_with_ai("rewrite")
+
+    def hotkey_replace_with_summary(self):
+        """Global REPLACE_WITH_SUMMARY: AI-summarize the selection in
+        place (unbound by default)."""
+        self._hotkey_replace_with_ai("summary")
+
+    def clear_input(self):
+        """LOCAL CLEAR_INPUT: clear the source pane and focus it
+        (upstream also focuses input after clearing)."""
+        win = getattr(self, "win", None)
+        if win is None:
+            return
+        try:
+            win.src.clear()
+            win.src.setFocus()
+        except Exception:
+            pass
+
+    def _focus_pane(self, name):
+        win = getattr(self, "win", None)
+        if win is None:
+            return
+        try:
+            from PySide6.QtGui import QTextCursor
+            w = getattr(win, name, None)
+            if w is None:
+                return
+            w.setFocus()
+            w.moveCursor(QTextCursor.MoveOperation.End)
+        except Exception:
+            pass
+
+    def focus_input(self):
+        """LOCAL FOCUS_INPUT (Alt+1): focus the source pane."""
+        self._focus_pane("src")
+
+    def focus_output(self):
+        """LOCAL FOCUS_OUTPUT (Alt+2): focus the result pane."""
+        self._focus_pane("out")
+
+    def focus_extra_output(self):
+        """LOCAL FOCUS_EXTRA_OUTPUT (Alt+3): focus the extra pane."""
+        self._focus_pane("back")
+
+    def cycle_target_language(self):
+        """LOCAL CYCLE_TARGET_LANGUAGE (Ctrl+L): step the target
+        combo to the next enabled language, wrapping."""
+        win = getattr(self, "win", None)
+        if win is None:
+            return
+        try:
+            cmb = win.cmb_tgt
+            n = cmb.count()
+            if n < 2:
+                return
+            cmb.setCurrentIndex((cmb.currentIndex() + 1) % n)
+        except Exception:
+            pass
 
     def hotkey_copy_translation(self):
         """Copy the result pane's text to the clipboard."""

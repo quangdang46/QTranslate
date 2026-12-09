@@ -23,12 +23,13 @@ from qtranslate_style import ACCENT, DIM, FACE, TEXT, THUMB, WINDOW
 from ..widgets import (Base, LINK, button, check, combo, field, group,
                        hline, icon, label, panel, put, rect, vline)
 
-# The nine native pages in native's order, then the port's OWN page:
+# The nine native pages in native's order, then the port's OWN pages:
 # Extensions is not a native page (native has no extension system), so
-# it trails the captured order instead of sitting inside it.
+# it trails the captured order instead of sitting inside it; AI Profiles
+# is the sidebar wrapper for the per-capability AI editor dialog.
 SIDEBAR = ["Basics", "Hotkeys", "Internet", "Services", "Languages",
            "Appearance", "Exceptions", "Advanced", "Updates", "Extensions",
-           "Comparison"]
+           "Comparison", "AI Profiles"]
 
 
 class OptionsBase(Base):
@@ -255,8 +256,24 @@ class OptionsBase(Base):
             self._hk_dc = None
         except Exception:
             pass
+        # A QScrollArea owns its viewport and its widget internally:
+        # ripping those out with setParent(None) leaves the scroll
+        # area with dangling internal pointers, and the next paint
+        # pass segfaults (the Hotkeys page's scroll area did exactly
+        # this). The scroll area itself is hidden/unparented as a
+        # whole below; its internals are left alone and die with it.
+        from PySide6.QtWidgets import QScrollArea as _QSA
+
+        def _inside_scroll(w):
+            p = w.parent()
+            while p is not None:
+                if isinstance(p, _QSA):
+                    return True
+                p = p.parent()
+            return False
+
         for w in list(self.findChildren(object)):
-            if w is self:
+            if w is self or _inside_scroll(w):
                 continue
             try:
                 w.hide()

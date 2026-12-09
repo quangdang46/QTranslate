@@ -197,9 +197,9 @@ class HistoryWindow(Base):
         try:
             del self.app.history[idx]
             self._fill()
-            # history.save_history_items keeps the 4th favorite slot;
-            # app._save_history truncates entries to [:3] and would
-            # strip every star on disk.
+            # history.save_history_items keeps the favorite slot and
+            # the language pair ([:6]); both writers persist the full
+            # 6-slot entry now.
             from qtranslate import history as _hist
             _hist.save_history_items(self.app.history)
         except Exception:
@@ -384,9 +384,11 @@ class HistoryWindow(Base):
             service, src, res = ent[:3]
             # The exporters take native's 5-slot item
             # (service, src, src_lang, tr, tr_lang); the port's entries
-            # carry no language slots, so they export empty like an
-            # unknown pair does.
-            items.append((service, src, "", res, ""))
+            # carry the pair in slots 4/5, persisted by _save_history.
+            # Short legacy entries still export with empty langs.
+            sl = ent[4] if len(ent) > 4 else ""
+            tl = ent[5] if len(ent) > 5 else ""
+            items.append((service, src, sl, res, tl))
         if not items:
             return
         path, _flt = QFileDialog.getSaveFileName(
@@ -427,9 +429,8 @@ class HistoryWindow(Base):
             ent[3] = not fav
             self.app.history[idx] = ent
             self._fill()
-            # Persist through the fav-aware writer: the app's own
-            # _save_history writes list(x)[:3] and would drop the flag
-            # we just toggled.
+            # Persist through the fav-aware writer (both writers keep
+            # the full 6-slot entry now).
             from qtranslate import history as _hist
             _hist.save_history_items(self.app.history)
         except Exception:

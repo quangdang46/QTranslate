@@ -4,9 +4,9 @@ The geometry was measured off the native capture; see
 ``qtranslate-pyside6-spec.md`` section 5.
 
 WIRED: the rows are the real bindings from Options.json
-(``config.HOTKEY_NAMES`` + ``format_hotkey`` -- all 17 are listed;
-the bare Double-Ctrl gesture gets its own "Double Ctrl" label via
-``_binding_label``),
+(``config.ALL_HOTKEY_NAMES`` + ``format_hotkey`` -- all 29 are listed,
+in Global and Local groups; the bare Double-Ctrl gesture gets its own
+"Double Ctrl" label via ``_binding_label``),
 "Enable hotkeys" writes ``HotKeys.EnableHotKeys`` and re-registers,
 and clicking a row's hotkey cell arms a capture -- the next key press
 is encoded into the same ``(modifiers << 8) | vk`` packing native uses
@@ -42,19 +42,22 @@ behaviour lives in module functions and a small event filter -- never
 import time
 
 from PySide6.QtCore import QObject, QEvent, Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QMessageBox, QScrollArea, QWidget
 
 from qtranslate import config as _C
 
 from .base import OptionsBase, cfg_section, cfg_set, check, combo, label
-from ..widgets import panel, rect, button
+from ..widgets import button, put
 
-from qtranslate_style import FACE, THUMB
+from qtranslate_style import BORDER
 
 # Row label -> the Options.json HotKeys key. Every name in
-# ``config.HOTKEY_NAMES`` must appear here: a key missing from ROWS is a
-# binding the user cannot see, rebind or clear from this page.
-ROWS = [
+# ``config.ALL_HOTKEY_NAMES`` must appear here: a key missing from ROWS
+# is a binding the user cannot see, rebind or clear from this page.
+# The rows are grouped by scope -- GLOBAL rows register system-wide
+# (hotkeys.ACTIONS), LOCAL rows are window-scoped shortcuts on the main
+# window (hotkeys.LOCAL_ACTIONS) and never register globally.
+GLOBAL_ROWS = [
     ("HotKeyMainWindow", "Show main window"),
     ("HotKeyPopupWindow", "Show popup window"),
     ("HotKeyDictionary", "Show dictionary window"),
@@ -74,7 +77,25 @@ ROWS = [
      "Translate clipboard in popup window"),
     ("HotKeyTextRecognition", "Recognize text in image"),
     ("HotKeyDictionaryClipboard", "Dictionary from clipboard"),
+    ("HotKeyShowImages", "Show images for selected text"),
+    ("HotKeyReplaceWithRewrite", "Replace selection with AI rewrite"),
+    ("HotKeyReplaceWithSummary", "Replace selection with AI summary"),
 ]
+LOCAL_ROWS = [
+    ("HotKeyTranslate", "Translate now"),
+    ("HotKeyOpenSettings", "Open Options"),
+    ("HotKeySwapLanguages", "Swap source and target languages"),
+    ("HotKeyClearInput", "Clear input text"),
+    ("HotKeyFocusInput", "Focus input text"),
+    ("HotKeyFocusOutput", "Focus translation"),
+    ("HotKeyFocusExtraOutput", "Focus extra output"),
+    ("HotKeyTranslateDocument", "Translate document"),
+    ("HotKeyCycleTargetLanguage", "Cycle target language"),
+]
+ROWS = GLOBAL_ROWS + LOCAL_ROWS
+# Section headers, in display order: (title, rows).
+GROUPS = (("Global hotkeys", GLOBAL_ROWS),
+          ("Local hotkeys — main window only", LOCAL_ROWS))
 
 # Options.json key -> the row's display label (for messages).
 _ROW_LABEL = dict(ROWS)
@@ -481,12 +502,17 @@ def _cancel_recording(shell, key):
 
 
 def _conflicting_key(key, code):
-    """Another HotKeys entry already bound to the same packed dword."""
+    """Another HotKeys entry already bound to the same packed dword.
+
+    Checked across ALL_HOTKEY_NAMES, not just the native 17: a local
+    row and a global row on the same chord would double-fire (the
+    global hook plus the window shortcut), so a local/global collision
+    warns exactly like a global/global one."""
     if not code:
         return None
     want = int(code) & 0xFFF
     hk = cfg_section("HotKeys")
-    for other in _C.HOTKEY_NAMES:
+    for other in _C.ALL_HOTKEY_NAMES:
         if other == key:
             continue
         if (int(hk.get(other, 0) or 0) & 0xFFF) == want:
@@ -505,13 +531,24 @@ _PRESET_KINDS = {text: kind for kind, text in _PRESET_LABELS.items()}
 
 
 def _reregister(shell):
-    """Re-register so new bindings are live without a restart."""
+    """Re-register so new bindings are live without a restart.
+
+    Global bindings go through hotkeys.install(); local bindings are
+    rebuilt on the main window from the stored dwords, so a rebind on
+    this page takes effect immediately in both scopes."""
     try:
         from .. import hotkeys as _HK
         app = getattr(shell, "app", None)
         _HK.uninstall()
         if app is not None:
             app.hotkeys = _HK.install(app)
+            try:
+                win = getattr(app, "win", None)
+                if win is not None and hasattr(
+                        win, "_rebuild_local_shortcuts"):
+                    win._rebuild_local_shortcuts()
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -647,30 +684,41 @@ class HotkeysPage(OptionsBase):
                    _PRESET_LABELS[_C.hotkey_preset_kind(hk)],
                    h=18, values=list(_PRESET_LABELS.values()))
         pc.activated.connect(lambda _i: _preset_chosen(self, pc))
-        # The list: 481 wide, 267 tall, with the vertical scrollbar's
-        # track down the right and the horizontal one's along the
-        # bottom. MEASURED off capture 2126.
-        t = panel(self, 159, 60, 481, 267)
-        rect(t, 623, 61, 16, 252, FACE)         # the vertical track
-        rect(t, 161, 312, 462, 14, FACE)        # the horizontal track
-        rect(t, 630, 77, 2, 164, THUMB)         # the vertical thumb
-        rect(t, 177, 317, 412, 2, THUMB)        # the horizontal thumb
-        label(t, 166, 71, "Action")
-        label(t, 484, 71, "Hotkey")
+        # The list: 29 rows in two scope groups do not fit the
+        # measured 481x267 panel at the native pitch, so the rows live
+        # in a real QScrollArea (white inset, same frame) under the
+        # fixed "Action"/"Hotkey" header. Row pitch stays 13; section
+        # headers are 18px. Content coords are screenshot coords,
+        # converted through the content widget's _abs, like panel().
+        label(self, 166, 71, "Action")
+        label(self, 484, 71, "Hotkey")
         self._hk_labels = {}
-        # 17 rows at the native pitch would run off the panel's bottom
-        # (and into the OK/Cancel row), so the pitch tightens to fit:
-        # first row centre 86, last 294, above the scrollbar track.
-        first_y, pitch = 86, 13
-        for i, (key, action) in enumerate(ROWS):
-            label(t, 166, first_y + pitch * i, action)
-            code = int(hk.get(key, 0) or 0)
-            disp = _binding_label(code)
-            lab = label(t, 484, first_y + pitch * i, disp)
-            self._hk_labels[key] = lab
-            # Click the hotkey cell to record a new binding.
-            lab.mousePressEvent = (lambda _e, k=key:
-                                   _start_record(self, k))
+        scroll = QScrollArea(self)
+        scroll.setStyleSheet(
+            "QScrollArea{background:#fff;border:1px solid %s;}" % BORDER)
+        put(self, scroll, 159, 82, 481, 245)
+        content = QWidget()
+        content._abs = (159, 82)
+        content.setStyleSheet("background:#fff;")
+        y = 2
+        for title, rows in GROUPS:
+            label(content, 166, 82 + y + 8, title, bold=True,
+                  color="#003399")
+            y += 18
+            for key, action in rows:
+                label(content, 166, 82 + y + 8, action)
+                code = int(hk.get(key, 0) or 0)
+                disp = _binding_label(code)
+                lab = label(content, 484, 82 + y + 8, disp)
+                self._hk_labels[key] = lab
+                # Click the hotkey cell to record a new binding.
+                lab.mousePressEvent = (lambda _e, k=key:
+                                       _start_record(self, k))
+                y += 13
+        content.setFixedSize(463, y + 4)
+        scroll.setWidget(content)
+        scroll.setWidgetResizable(False)
+        self._hk_scroll = scroll
         # EnableHotKeys=off: the cells show greyed and refuse to arm.
         _set_rows_enabled(self, bool(hk.get("EnableHotKeys", True)))
         # The hint under the list: click a hotkey to change it. While a

@@ -153,36 +153,39 @@ def _entry_key(entry):
 def snapshot_from_history_entry(entry, timestamp=None):
     """One ``History.json`` row -> ``HistorySnapshot``-shaped dict.
 
-    Python rows carry no languages, so both language fields export as
-    ``"auto"`` (the Kotlin ``LanguageCode.AUTO`` tag) and
-    ``detectedSourceLanguage`` stays ``None``. ``timestamp`` defaults
-    to the current time in ms; callers exporting a whole file should
-    pass a per-row synthetic value to preserve ordering -- see
-    :func:`export_history_snapshots`.
+    Rows carry their language pair in slots 4/5, so both language
+    fields export from there; short/empty slots fall back to ``"auto"``
+    (the Kotlin ``LanguageCode.AUTO`` tag). ``detectedSourceLanguage``
+    mirrors the recorded source language when it is a real code, else
+    stays ``None``. ``timestamp`` defaults to the current time in ms;
+    callers exporting a whole file should pass a per-row synthetic
+    value to preserve ordering -- see :func:`export_history_snapshots`.
     """
     service, src, res = entry[0], entry[1], entry[2]
+    src_lang = (str(entry[4]) if len(entry) > 4 and entry[4] else "auto")
+    tgt_lang = (str(entry[5]) if len(entry) > 5 and entry[5] else "auto")
     return {
         "inputText": str(src),
         "translatedText": str(res),
-        "sourceLanguage": "auto",
-        "targetLanguage": "auto",
+        "sourceLanguage": src_lang,
+        "targetLanguage": tgt_lang,
         "translatorId": service_to_translator_id(service),
         "timestamp": int(timestamp if timestamp is not None
                          else _time.time() * 1000),
-        "detectedSourceLanguage": None,
+        "detectedSourceLanguage": src_lang if src_lang != "auto" else None,
         "extraOutputText": "",
         "extraOutputType": "None",
     }
 
 
 def history_entry_from_snapshot(snapshot):
-    """One snapshot dict -> ``History.json`` row ``[service, src, res]``.
+    """One snapshot dict -> ``History.json`` row (6 slots).
 
     Returns ``None`` for snapshots missing the required text fields.
-    Language fields are ignored (Python has nowhere to put them) and
-    the favorite slot is never fabricated -- imports are always
-    3-slot rows; a later merge keeps any pre-existing fav on a
-    duplicate row instead.
+    The snapshot's language pair lands in slots 4/5 (``"auto"`` maps
+    to ``""``, unknown); the favorite slot is never fabricated -- it
+    stays ``False`` on import, and a later merge keeps any
+    pre-existing fav on a duplicate row instead.
     """
     try:
         src = snapshot.get("inputText")
@@ -190,7 +193,14 @@ def history_entry_from_snapshot(snapshot):
         if src is None or res is None:
             return None
         service = translator_id_to_service(snapshot.get("translatorId"))
-        return [service, str(src), str(res)]
+        src_lang = snapshot.get("sourceLanguage") or ""
+        tgt_lang = snapshot.get("targetLanguage") or ""
+        if src_lang == "auto":
+            src_lang = ""
+        if tgt_lang == "auto":
+            tgt_lang = ""
+        return [service, str(src), str(res), False,
+                str(src_lang), str(tgt_lang)]
     except Exception:                       # noqa: BLE001
         return None
 
@@ -227,7 +237,7 @@ def import_history_snapshots(snapshots, path=None,
     last ``limit`` rows -- Kotlin's own ``takeLast(1000)`` semantics.
 
     Returns the number of rows newly added. Persistence keeps up to
-    four slots per row, same as ``qtranslate.history.save_history_items``.
+    six slots per row, same as ``qtranslate.history.save_history_items``.
     """
     path = path or _history.history_file_path()
     if not path:
@@ -259,7 +269,7 @@ def import_history_snapshots(snapshots, path=None,
 
 
 def _save_history_entries(path, entries):
-    """Write rows to an explicit ``History.json`` path, 4-slot safe.
+    """Write rows to an explicit ``History.json`` path, 6-slot safe.
 
     Mirrors ``qtranslate.history.save_history_items`` but honours the
     caller's path (that helper always resolves the app data dir, which
@@ -269,7 +279,7 @@ def _save_history_entries(path, entries):
         directory = _os.path.dirname(_os.path.abspath(path))
         if directory:
             _os.makedirs(directory, exist_ok=True)
-        kept = [list(x)[:4] for x in list(entries or [])]
+        kept = [list(x)[:6] for x in list(entries or [])]
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             _json.dump(kept, fh, ensure_ascii=False)

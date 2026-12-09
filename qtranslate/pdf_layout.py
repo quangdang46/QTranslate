@@ -830,6 +830,32 @@ def _render_pages(path, count, rotations=None):
         doc.close()
 
 
+def _render_page_png(path, index):
+    """Render ONE page to PNG bytes at _RENDER_SCALE -- the OCR
+    fallback in document.py: rendering every page to OCR a few blank
+    ones wastes the whole document's raster time. Unlike
+    _render_pages this keeps pdfium's visual orientation: OCR wants
+    the page as the reader sees it, not the un-rotated frame
+    pdfplumber's block coordinates live in. Raises ImportError when
+    pypdfium2/Pillow are absent (same honest failure as the layout
+    path)."""
+    import io
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(path)
+    try:
+        page = doc[index]
+        try:
+            img = page.render(scale=_RENDER_SCALE).to_pil() \
+                .convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+        finally:
+            page.close()
+    finally:
+        doc.close()
+
+
 def _translate_pdf_layout(path, out, translator, sl, tl,
                           on_progress, is_cancelled=None):
     """The LAYOUT_AWARE path: translate at block granularity, keep the
