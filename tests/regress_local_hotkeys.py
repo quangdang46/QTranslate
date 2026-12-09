@@ -48,6 +48,10 @@ app.open_document_translation = lambda path=None: fired.append("doc")
 app.open_options = lambda page="": fired.append("opts")
 
 win = MainWindow(app)
+# The local handlers route through QtApp.win (clear/focus/cycle live
+# on QtApp now, so the Options page can rebind them); run() assigns
+# app.win = MainWindow(app) the same way.
+app.win = win
 win.show()
 win.activateWindow()
 _qapp.processEvents()

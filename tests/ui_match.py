@@ -208,7 +208,7 @@ check("hotkey-names-unique",
       len(set(C.HOTKEY_NAMES)) == len(C.HOTKEY_NAMES))
 real_hk = [k for k in _defaults.get("HotKeys", {}) if k != "EnableHotKeys"]
 check("hotkey-names==real",
-      sorted(C.HOTKEY_NAMES) == sorted(real_hk),
+      sorted(C.ALL_HOTKEY_NAMES) == sorted(real_hk),
       repr(real_hk))
 # Fresh installs ship the LEGACY hotkey preset (.tmp HotkeyPresets;
 # qt-4xy), so the default ReplaceSelection is Ctrl+Shift+T, not the
@@ -342,7 +342,7 @@ import re as _re
 _pgcls = {}
 for _name in opts.PAGES:
     _pgcls[_name] = opts.PAGES[_name].SEL
-check("pages-9", len(opts.PAGES) == 11, str(len(opts.PAGES)))
+check("pages-9", len(opts.PAGES) == 12, str(len(opts.PAGES)))
 # The TEMPLATE order is Basics, Internet, Services, Languages,
 # Appearance, Exceptions, Hotkeys, Advanced, Updates -- but that is the
 # order the dialog TEMPLATE lists the pages in, not the order the
@@ -354,7 +354,7 @@ check("pages-order",
       list(_pgcls) == ["Basics", "Hotkeys", "Internet", "Services",
                        "Languages", "Appearance", "Exceptions",
                        "Advanced", "Updates", "Extensions",
-                       "Comparison"],
+                       "Comparison", "AI Profiles"],
       str(list(_pgcls)))
 check("pages-ids",
       [_pgcls[p] for p in ("Basics", "Hotkeys", "Internet", "Services",

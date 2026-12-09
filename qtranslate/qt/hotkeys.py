@@ -65,7 +65,8 @@ def _log(msg):
         pass
 
 # The actions the settings file can bind, and what each one does. The
-# value is the name of the QtApp method.
+# value is the name of the QtApp method. Only GLOBAL-scope actions live
+# here -- install() registers every entry system-wide.
 ACTIONS = {
     "HotKeyPopupWindow": "hotkey_popup",
     "HotKeyMainWindow": "hotkey_main_window",
@@ -84,6 +85,33 @@ ACTIONS = {
     "HotKeyTranslateClipboardInPopupWindow": "hotkey_popup_clipboard",
     "HotKeySpeechInput": "hotkey_speech_input",
     "HotKeySwitchMouseMode": "hotkey_switch_mouse_mode",
+    # Port-added globals (config.HOTKEY_GLOBAL_EXTRA_NAMES): image
+    # search over the selection, and the two writing actions, which
+    # replace the selection with an AI rewrite/summary instead of a
+    # translation. Unbound by default upstream for the writing pair.
+    "HotKeyShowImages": "hotkey_show_images",
+    "HotKeyReplaceWithRewrite": "hotkey_replace_with_rewrite",
+    "HotKeyReplaceWithSummary": "hotkey_replace_with_summary",
+}
+
+# LOCAL-scope actions (config.HOTKEY_LOCAL_NAMES): window-scoped
+# QShortcuts on the main window, built by
+# MainWindow._rebuild_local_shortcuts from the stored dword. They must
+# NEVER be passed to install() -- a global registration plus the window
+# shortcut would fire the action twice whenever the main window has
+# focus (the scope split upstream's LocalHotkeyRegistration /
+# MainGlobalKeyListener.dispatchImmediate enforces). Same shape as
+# ACTIONS: settings key -> QtApp method name.
+LOCAL_ACTIONS = {
+    "HotKeyTranslate": "on_go",
+    "HotKeyOpenSettings": "open_options",
+    "HotKeySwapLanguages": "on_swap",
+    "HotKeyClearInput": "clear_input",
+    "HotKeyFocusInput": "focus_input",
+    "HotKeyFocusOutput": "focus_output",
+    "HotKeyFocusExtraOutput": "focus_extra_output",
+    "HotKeyTranslateDocument": "open_document_translation",
+    "HotKeyCycleTargetLanguage": "cycle_target_language",
 }
 
 

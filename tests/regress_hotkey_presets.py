@@ -38,12 +38,26 @@ ck("preset order is legacy/modern/custom",
    C.HOTKEY_PRESET_ORDER == ("LEGACY", "MODERN", "CUSTOM"))
 for kind in ("LEGACY", "MODERN", "CUSTOM"):
     vals = C.hotkey_preset_values(kind)
-    ck("%s covers all 17 HotKey names" % kind,
-       sorted(vals) == sorted(C.HOTKEY_NAMES))
+    ck("%s covers all HotKey names" % kind,
+       sorted(vals) == sorted(C.ALL_HOTKEY_NAMES))
 ck("LEGACY binds the classic chords",
    C.hotkey_preset_values("LEGACY")["HotKeyPopupWindow"] == 0x251
    and C.hotkey_preset_values("LEGACY")["HotKeyDictionary"] == 0x244
    and C.hotkey_preset_values("LEGACY")["HotKeyReplaceSelection"] == 0x654)
+ck("LEGACY binds the new actions without colliding",
+   C.hotkey_preset_values("LEGACY")["HotKeyShowImages"] == 0x651
+   and C.hotkey_preset_values("LEGACY")["HotKeyTranslate"] == 0x20D
+   and C.hotkey_preset_values("LEGACY")["HotKeyOpenSettings"] == 0x2BC
+   and C.hotkey_preset_values("LEGACY")["HotKeySwapLanguages"] == 0x653
+   and C.hotkey_preset_values("LEGACY")["HotKeyClearInput"] == 0x658
+   and C.hotkey_preset_values("LEGACY")["HotKeyFocusInput"] == 0x131
+   and C.hotkey_preset_values("LEGACY")["HotKeyTranslateDocument"] == 0x644
+   and C.hotkey_preset_values("LEGACY")["HotKeyCycleTargetLanguage"] == 0x24C
+   and C.hotkey_preset_values("LEGACY")["HotKeyReplaceWithRewrite"] == 0
+   and C.hotkey_preset_values("LEGACY")["HotKeyReplaceWithSummary"] == 0)
+ck("MODERN moves SHOW_IMAGES and the document action",
+   C.hotkey_preset_values("MODERN")["HotKeyShowImages"] == 0x649
+   and C.hotkey_preset_values("MODERN")["HotKeyTranslateDocument"] == 0x646)
 ck("MODERN moves globals to Ctrl+Shift",
    C.hotkey_preset_values("MODERN")["HotKeyPopupWindow"] == 0x651
    and C.hotkey_preset_values("MODERN")["HotKeyDictionary"] == 0x644)
@@ -57,7 +71,8 @@ ck("no duplicate chords inside a preset",
 hk = {"EnableHotKeys": False}
 out = C.apply_hotkey_preset(hk, "LEGACY")
 ck("apply LEGACY writes every name",
-   all(out[n] == C.hotkey_preset_values("LEGACY")[n] for n in C.HOTKEY_NAMES))
+   all(out[n] == C.hotkey_preset_values("LEGACY")[n]
+       for n in C.ALL_HOTKEY_NAMES))
 ck("EnableHotKeys survives a preset",
    out["EnableHotKeys"] is False)
 ck("input dict not mutated", "HotKeyDictionary" not in hk)
@@ -70,7 +85,7 @@ ck("MODERN replace is Ctrl+Shift+R",
 
 out3 = C.apply_hotkey_preset(out2, "CUSTOM")
 ck("CUSTOM zeroes every binding",
-   all(out3[n] == 0 for n in C.HOTKEY_NAMES))
+   all(out3[n] == 0 for n in C.ALL_HOTKEY_NAMES))
 ck("identify CUSTOM after clear", C.hotkey_preset_kind(out3) == "CUSTOM")
 ck("CUSTOM drops the Double prefix",
    out3["HotKeyMainWindow"] == 0)
@@ -95,8 +110,8 @@ fresh = C.default_config()["HotKeys"]
 ck("fresh defaults identify LEGACY",
    C.hotkey_preset_kind(fresh) == "LEGACY",
    C.hotkey_preset_kind(fresh))
-ck("fresh defaults carry all 17 keys",
-   all(n in fresh for n in C.HOTKEY_NAMES))
+ck("fresh defaults carry all keys",
+   all(n in fresh for n in C.ALL_HOTKEY_NAMES))
 
 # --- the page ----------------------------------------------------------
 from PySide6.QtWidgets import QApplication, QComboBox  # noqa: E402
@@ -126,7 +141,7 @@ if combos:
     _qapp.processEvents()
     hk2 = (C.load() or {}).get("HotKeys", {})
     ck("choosing Custom clears every binding in Options.json",
-       all(int(hk2.get(n, 0) or 0) == 0 for n in C.HOTKEY_NAMES))
+       all(int(hk2.get(n, 0) or 0) == 0 for n in C.ALL_HOTKEY_NAMES))
     ck("EnableHotKeys preserved by Custom",
        hk2.get("EnableHotKeys") is True)
     # And the page's own identify agrees.

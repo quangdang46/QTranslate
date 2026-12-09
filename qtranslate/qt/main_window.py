@@ -113,23 +113,6 @@ def default_source_text() -> str:
     return "\n".join(lines)
 
 
-def _cycle_target(win):
-    """Ctrl+L: advance the target combo one language, wrapping around.
-
-    The combo's items ARE the enabled target names, so stepping the
-    index steps the language; ``_tgt_changed`` then persists it through
-    the same path a manual pick takes.
-    """
-    try:
-        cmb = win.cmb_tgt
-        n = cmb.count()
-        if n < 2:
-            return
-        cmb.setCurrentIndex((cmb.currentIndex() + 1) % n)
-    except Exception:
-        pass
-
-
 def _copy_translation(win):
     """Ctrl+Shift+C (.tmp COPY_TRANSLATION, LOCAL): the whole result
     text to the clipboard -- not just the current selection."""
@@ -167,6 +150,47 @@ class MainWindow(Base):
         self.setMaximumSize(16777215, 16777215)
         self._restore_geometry()
         self._build()
+
+    def _rebuild_local_shortcuts(self):
+        """(Re)build the LOCAL hotkey shortcuts from Options.json.
+
+        Called at construction and whenever the Hotkeys page saves a
+        binding (_reregister). Each entry of hotkeys.LOCAL_ACTIONS
+        becomes a WindowShortcut QShortcut on the stored dword's chord
+        (config.hotkey_qt_sequence); an unbound dword (0) gets no
+        shortcut. Old shortcuts are deleted first so a rebind never
+        leaves the old chord live. WindowShortcut context is the
+        LOCAL contract: these fire only while the main window has
+        focus, never system-wide."""
+        for sc in getattr(self, "_local_shortcuts", []) or []:
+            try:
+                sc.setParent(None)
+                sc.deleteLater()
+            except Exception:
+                pass
+        self._local_shortcuts = []
+        try:
+            from qtranslate import config as _C
+            from . import hotkeys as _HK
+            hk = (_C.load() or {}).get("HotKeys", {}) or {}
+            for name, method in _HK.LOCAL_ACTIONS.items():
+                # A stored 0 is a deliberate unbind (Del on the
+                # Hotkeys page) -- it must stay unbound, never fall
+                # back to the preset default. Missing keys were
+                # backfilled by config.load() already.
+                code = int(hk.get(name, 0) or 0)
+                seq = _C.hotkey_qt_sequence(code)
+                if not seq:
+                    continue
+                fn = getattr(self.app, method, None)
+                if fn is None:
+                    continue
+                sc = QShortcut(QKeySequence(seq), self)
+                sc.setContext(Qt.ShortcutContext.WindowShortcut)
+                sc.activated.connect(fn)
+                self._local_shortcuts.append(sc)
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- build
     def _build(self):
@@ -455,32 +479,18 @@ class MainWindow(Base):
         # window-scoped shortcuts that only fire while the main window
         # has focus -- QShortcut's WindowShortcut context gives exactly
         # that. Defaults verbatim from HotkeyBinding.DEFAULTS.
-        self._sc_go = QShortcut(QKeySequence("Ctrl+Enter"), self)
-        self._sc_go.activated.connect(app.on_go)
-        self._sc_opts = QShortcut(QKeySequence("Ctrl+,"), self)
-        self._sc_opts.activated.connect(lambda: app.open_options())
-        self._sc_swap = QShortcut(QKeySequence("Ctrl+Shift+S"), self)
-        self._sc_swap.activated.connect(app.on_swap)
+        # .tmp LOCAL hotkeys (config.HOTKEY_LOCAL_NAMES): the chords
+        # come from the stored HotKeys dwords, so the Hotkeys Options
+        # page can rebind them. Ctrl+Shift+H (history) and Ctrl+Shift+C
+        # (copy result) are NOT in the local table: their HotKey* names
+        # are global and unbound by default, and the window owns these
+        # chords locally.
+        self._local_shortcuts = []
+        self._rebuild_local_shortcuts()
         self._sc_hist = QShortcut(QKeySequence("Ctrl+Shift+H"), self)
         self._sc_hist.activated.connect(app.open_history)
-        self._sc_doc = QShortcut(QKeySequence("Ctrl+Shift+D"), self)
-        self._sc_doc.activated.connect(app.open_document_translation)
         self._sc_copy = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
         self._sc_copy.activated.connect(lambda: _copy_translation(self))
-        self._sc_clear = QShortcut(QKeySequence("Ctrl+Shift+X"), self)
-        self._sc_clear.activated.connect(lambda: self.src.clear())
-        # CYCLE_TARGET_LANGUAGE (.tmp LOCAL, Ctrl+L): step the target
-        # combo to the next enabled language, wrapping.
-        self._sc_cycle = QShortcut(QKeySequence("Ctrl+L"), self)
-        self._sc_cycle.activated.connect(lambda: _cycle_target(self))
-        # FOCUS_INPUT/OUTPUT/EXTRA_OUTPUT: Alt+1/2/3.
-        for _key, _w in (("Alt+1", self.src), ("Alt+2", self.out),
-                         ("Alt+3", self.back)):
-            _sc = QShortcut(QKeySequence(_key), self)
-            _sc.activated.connect(
-                lambda w=_w: (w.setFocus(),
-                              w.moveCursor(
-                                  QTextCursor.MoveOperation.End)))
 
         # Native's menus 2/3/4: right-click in the panes and on the combos.
         # Qt draws the standard edit menu for a QTextEdit by itself; the

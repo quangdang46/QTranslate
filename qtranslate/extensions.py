@@ -534,7 +534,8 @@ class ExtensionAPI:
             out = {}
             cfg = _C.load()
             hk = cfg.get("HotKeys", {}) or {}
-            for name in getattr(_C, "HOTKEY_NAMES", []):
+            for name in getattr(_C, "ALL_HOTKEY_NAMES",
+                              getattr(_C, "HOTKEY_NAMES", [])):
                 code = hk.get(name, 0) or 0
                 out[name] = _C.hotkey_combo(code) or ""
             return out
@@ -548,7 +549,8 @@ class ExtensionAPI:
             out = {}
             cfg = _C.load()
             hk = cfg.get("HotKeys", {}) or {}
-            for name in getattr(_C, "HOTKEY_NAMES", []):
+            for name in getattr(_C, "ALL_HOTKEY_NAMES",
+                              getattr(_C, "HOTKEY_NAMES", [])):
                 code = hk.get(name, 0) or 0
                 out[name] = {"code": int(code or 0),
                              "combo": _C.hotkey_combo(code) or "",
