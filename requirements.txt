@@ -4,6 +4,9 @@
 keyboard==0.13.5
 pyperclip==1.11.0
 
+# Linux only (global hotkeys via XGrabKey + Ctrl+C synthesis via XTest):
+python-xlib==0.33; sys_platform == "linux"
+
 # macOS only (global hotkeys via CGEventTap + NSPasteboard changeCount):
 # pyobjc-framework-Quartz
 # pyobjc-framework-Cocoa

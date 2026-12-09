@@ -9,8 +9,10 @@ without starting a second copy).
 The port mirrors this: ``ensure_single(argv)`` returns ``True`` when the
 caller should exit (an existing instance was activated), ``False`` when
 startup may continue. ``find_window``/``activate``/``argv_has_flag`` are
-injectable so the logic is testable headless; on non-Windows (or a
-missing win32 API) it honestly reports "no existing instance".
+injectable so the logic is testable headless; macOS and Linux use an
+flock'd lockfile in ``~/.config/QTranslate/instance.lock`` instead of
+a window lookup, and Linux additionally tries to raise the first
+copy's window over X11.
 
 The tk UI registers the class name through the root window title; the
 exact HWND discovery uses ``FindWindowW`` with the same class string the
@@ -130,6 +132,18 @@ def _darwin_single() -> bool:
     releases when the process dies, so a crashed copy never wedges the
     next launch.
     """
+    return _flock_single()
+
+
+def _flock_single() -> bool:
+    """Single-instance via an flock'd lockfile in the config dir.
+
+    Shared by macOS and Linux (``~/.config/QTranslate/instance.lock``).
+    Returns True when another copy holds the lock (this launch must
+    exit). The descriptor stays open for the process's life; the lock
+    releases when the process dies, so a crashed copy never wedges the
+    next launch.
+    """
     global _DARWIN_LOCK_FD
     try:
         import fcntl
@@ -159,8 +173,20 @@ def ensure_single(argv=None, find_window=None, activate=None):
     args = list(argv) if argv is not None else []
     if any(MULTI_FLAG in a for a in args):
         return False
-    if find_window is None and sys.platform == "darwin":
-        return _darwin_single()
+    if find_window is None and sys.platform in ("darwin", "linux"):
+        # The flock lockfile is the single-instance guard on macOS and
+        # Linux alike (Windows keeps the FindWindowW path below). On
+        # Linux a second launch also tries to raise the first copy's
+        # window via X11 -- best effort, the exit is what matters.
+        if not _flock_single():
+            return False
+        if sys.platform.startswith("linux"):
+            try:
+                from qtranslate import linux_x11
+                linux_x11.activate_window("QTranslate")
+            except Exception:
+                pass
+        return True
     find = find_window if find_window is not None else _default_find
     act = activate if activate is not None else _default_activate
     try:

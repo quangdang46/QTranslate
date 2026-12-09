@@ -131,6 +131,26 @@ def _neutralize_modifiers(pressed, sleep) -> bool:
                     return True
                 sleep(NEUTRALIZE_STEP_S)
             return False
+        if _sys.platform.startswith("linux"):
+            # X11 modifier state through linux_x11; a missing X11
+            # session cannot observe anything, so report released
+            # rather than hanging the capture (same rule as the
+            # no-backend case below).
+            try:
+                from qtranslate import linux_x11 as _lx
+            except Exception:
+                return True
+            if not _lx.available():
+                return True
+            for _ in range(_NEUTRALIZE_STEPS):
+                try:
+                    held = bool(_lx.modifiers_held())
+                except Exception:
+                    return True
+                if not held:
+                    return True
+                sleep(NEUTRALIZE_STEP_S)
+            return False
     except Exception:
         pass
     return True
