@@ -256,8 +256,24 @@ class OptionsBase(Base):
             self._hk_dc = None
         except Exception:
             pass
+        # A QScrollArea owns its viewport and its widget internally:
+        # ripping those out with setParent(None) leaves the scroll
+        # area with dangling internal pointers, and the next paint
+        # pass segfaults (the Hotkeys page's scroll area did exactly
+        # this). The scroll area itself is hidden/unparented as a
+        # whole below; its internals are left alone and die with it.
+        from PySide6.QtWidgets import QScrollArea as _QSA
+
+        def _inside_scroll(w):
+            p = w.parent()
+            while p is not None:
+                if isinstance(p, _QSA):
+                    return True
+                p = p.parent()
+            return False
+
         for w in list(self.findChildren(object)):
-            if w is self:
+            if w is self or _inside_scroll(w):
                 continue
             try:
                 w.hide()

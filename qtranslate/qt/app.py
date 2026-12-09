@@ -3631,7 +3631,7 @@ class QtApp:
         # The retype goes through sendkeys: True delivered, False when
         # there is no synthesizer -- never a raise.
         from qtranslate import sendkeys as _SK
-        _dbg("replace: typing back len=%d" % (payload,))
+        _dbg("replace: typing back len=%d" % len(payload))
         # Native retypes the translation over the selection (SendInput
         # unicode). write_text reports honestly and never raises.
         try:
@@ -3642,7 +3642,7 @@ class QtApp:
             _dbg("replace: write_text raised %r" % (exc,))
             return False
 
-    def _capture_selection(self):
+    def _capture_hotkey_selection(self):
         """Copy the current selection, or "" when there is none.
 
         The shared preamble for the selection hotkeys (Ctrl+Q,
@@ -3650,7 +3650,8 @@ class QtApp:
         gate, then copy_selection(), then _prepared_capture(). Returns
         the cleaned text, "" when nothing was selected or the copy
         could not be attempted. Never falls back to stale clipboard
-        content -- these actions translate the SELECTION."""
+        content -- these actions translate the SELECTION. (Named
+        distinctly from the mouse-drag _capture_selection(x, y).)"""
         from qtranslate import exclusions as _ex
         if _ex.foreground_excluded():
             _dbg("capture: foreground excluded, skip")
@@ -3674,7 +3675,7 @@ class QtApp:
         the dialog unseeded, the same single-word rule
         open_image_search applies to the source pane."""
         def work():
-            text = self._capture_selection()
+            text = self._capture_hotkey_selection()
             if not text:
                 return
             term = text if " " not in text and "\n" not in text else ""
@@ -3695,7 +3696,7 @@ class QtApp:
         never-type-a-failure guard as Alt+W. Unbound by default
         upstream; the user binds it on the Hotkeys page."""
         def work():
-            text = self._capture_selection()
+            text = self._capture_hotkey_selection()
             if not text:
                 return
             try:
