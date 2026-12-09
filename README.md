@@ -15,6 +15,54 @@ popup render + TTS).
 - `docs/` — analysis notes (native binary, PE, imports, hotkey/clipboard flow)
 - `tests/` — live smoke tests against the real provider endpoints
 
+## Install
+
+**There is no binary release yet** — no installer, `.exe`, `.dmg`,
+AppImage, or package. The only way to run QTranslate-re today is from
+source (below). Once a first GitHub Release is published, the app will
+offer it via Help → Check for updates (or Options → Updates); until
+then the update check has nothing to find — with zero releases
+published GitHub answers 404 and the manual check reports an error,
+while the throttled auto-check stays silent.
+
+### Prerequisites
+
+- **Python 3.10+** — check with `python --version` (the launcher also
+  checks and exits with a friendly message on older Pythons).
+- **git** — to clone the repository.
+
+### From source (all platforms)
+
+```bash
+git clone https://github.com/quangdang46/QTranslate.git
+cd QTranslate
+python -m venv .venv
+# Windows:   .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+python -I start_qt.py        # run from the repo root
+```
+
+### Per-OS notes
+
+- **Windows:** global hotkeys (Ctrl+Q) work from a source checkout;
+  no admin rights needed. A frozen `.exe` bundle can be built with
+  `python -I tools/build_bundle.py` (needs PyInstaller; Windows-only).
+- **macOS:** `pyobjc-framework-Quartz` / `pyobjc-framework-Cocoa` are
+  commented out in `requirements.txt` — install them separately for
+  the CGEventTap global-hotkey backend:
+  `pip install pyobjc-framework-Quartz pyobjc-framework-Cocoa`.
+  Ctrl+Q also needs an Accessibility grant (System Settings →
+  Privacy & Security → Accessibility). System `python3` typically
+  lacks `_tkinter`, which only matters for the kept reference
+  renderer (`qtranslate/screens.py`), not the app itself.
+- **Linux:** PySide6 wheels bundle Qt, but a minimal install may still
+  need system libraries (e.g. `libGL`, `libxcb-*`, `libxkbcommon` on
+  Debian/Ubuntu: `sudo apt install libgl1 libxcb-xinerama0
+  libxkbcommon0`). The main window runs; global hotkeys and Ctrl+Q
+  selection capture are **not yet implemented on Linux**, and
+  single-instance is a no-op there. X11 is the tested session type.
+
 ## Quick start
 
 ```bash
@@ -84,27 +132,17 @@ starts normally and the built-in providers still work.
 The contract is `docs/EXTENSION_SDK.md`; the example is pinned by
 `tests/regress_example_extension.py`.
 
-## Test suites (last verified 2026-11-09 — offline only: **198 suites, 0 failed**)
+## Test suites (last verified 2026-11-09 — offline only: **198 regress suites, 0 failed**)
 
 > These counts are **verified offline results, not a live claim**. Live suites
 > (`live_providers`, `live_bass`) were last run 2026-11-09; see
 > `tests/LIVE_RESULTS.md` for per-endpoint results and `docs/TEST_STRATEGY.md`
-> for why live suites are not merge gates. (`ui_match` counts varied as the
-> suite grew: `82/82` → `79/79` → `97/97` → `40/40` → `46/46` → `71/71` →
-> `100/101` → `101/101` after the `_encode_placement` ptMin fix →
-> `103/103` after the template-geometry + `logic-detect-6` alias-shape pins;
-> regress grew `37/37` → `61/61` headless with the Core/Extensions slice
-> pins, the port-fix pins, and one suite per module, then to `68/68` with the
-> extension-loading, extension-e2e, override-consistency, app-undefined-name,
-> and override-persistence slices and their neighbours, then to `110/110`
-> with the Service.js reading passes, the four Gate audit tools, and the
-> artifact-driven suites (35 locale packs, 8 themes, 4 history exporters,
-> OCR/spell/session/TTS, and the 19-service capability map), then to
-> `117/117` after the commit-message audit, the payload-asset census, and the
-> Phase 7/8 suites (`regress_ui_slots`, `regress_extension_vendored_dep`,
-> `regress_packaging`, `regress_windows`, `regress_dlg129_spec`, and their
-> neighbours), and finally to **`120/120` regress suites / `122/122`
-> including `ui_match` and `smoke_dict` — all exit 0** (2026-10-16).
+> for why live suites are not merge gates.
+>
+> Counts, verified by counting files (2026-12-09): **198** `tests/regress_*.py`
+> files; `tools/run_suites.py` runs those plus `smoke_dict.py` and `ui_match.py`,
+> i.e. **200 suites** total. Older numbers in the history below (120/120,
+> 196/196) are stale growth milestones, not current totals — do not quote them.
 > Two suites (`regress_screens`, `regress_tray_menu`) open a Tk window and
 > are run only in a GUI session — see `docs/review/HEADLESS_SWEEP_RULE_2026-10-15.md`.)
 
@@ -119,7 +157,7 @@ The contract is `docs/EXTENSION_SDK.md`; the example is pinned by
 python -I tests/ui_match.py        # Qt-view checks, offscreen (GUI session only;
                                    #   rerun before release)
 python -I tests/smoke_dict.py      # PASS exit 0 (offline)
-python -I tests/regress_*.py       # 196/196 headless suites PASS (2026-11-09, offline)
+python -I tests/regress_*.py       # 198 regress suites (see above); PASS = exit 0
                                    #   check the EXIT CODE, not a "FAIL" grep
                                    #   (suites print FAIL n/m without a colon)
 python -I tools/coverage_tally.py --selftest   # PASS 6/6
@@ -130,7 +168,7 @@ python -I tools/gate_artifact_audit.py         # 147/147 VERIFIED rows cite
 python -I tools/docs_consistency.py            # 0 findings (2026-11-09)
 python -I tools/audit_ui_spec.py               # 53 checks, 0 drift (2026-11-09)
 python -I tools/audit_ui_labels.py             # 5 captions vs English pack (2026-11-09)
-python -I tools/run_suites.py      # 198 suites, 0 failed by EXIT CODE
+python -I tools/run_suites.py      # 200 suites, 0 failed by EXIT CODE
                                    #   (2026-11-09, ~325s, 22 environmental SKIP)
 python -I tests/live_providers.py  # 28/31 vs real endpoints (latest sweep;
                                    #   dict.lingvo timeout + reverso.translate

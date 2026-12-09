@@ -10,8 +10,9 @@ APP's, and both the Qt front end and anything else that wants to know
 whether the app starts with Windows have to be able to ask.
 
 ``winreg_mod`` is injectable so the logic can be tested headless; where
-there is no winreg (anywhere but Windows) the answer is
-``(False, no-op)`` -- honest, rather than pretending.
+there is no winreg (anywhere but Windows) the macOS LaunchAgent or the
+Linux XDG autostart entry answers instead -- honest, rather than
+pretending.
 """
 from __future__ import annotations
 
@@ -39,6 +40,8 @@ def startup_entry(winreg_mod=None, executable=None):
         return _windows_entry(_wr, executable)
     if sys.platform == "darwin":
         return _darwin_entry(executable)
+    if sys.platform.startswith("linux"):
+        return _linux_entry(executable)
     return False, (lambda on: None)
 
 
@@ -172,6 +175,54 @@ def _darwin_entry(executable=None):
                     ["launchctl", "bootout",
                      "gui/%d/%s" % (uid, _DARWIN_LABEL)],
                     capture_output=True, timeout=10)
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    return _present(), _write
+
+
+# --------------------------------------------------------------- Linux
+#
+# The Linux equivalent is an XDG autostart entry:
+# ``~/.config/autostart/qtranslate.desktop``. Presence is the file
+# itself; toggling writes or removes it. No daemon reload is needed --
+# desktop environments read the directory at login. The command is the
+# frozen bundle when there is one, else the repo's start_qt.py under
+# the same interpreter, mirroring ``_darwin_command``.
+
+_LINUX_DESKTOP = "qtranslate.desktop"
+
+
+def _linux_desktop_path() -> str:
+    return os.path.join(os.path.expanduser("~/.config/autostart"),
+                        _LINUX_DESKTOP)
+
+
+def _linux_entry(executable=None):
+    import shlex
+
+    path = _linux_desktop_path()
+
+    def _present():
+        return os.path.exists(path)
+
+    def _write(on):
+        try:
+            if on:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                argv = _darwin_command(executable)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("[Desktop Entry]\n"
+                             "Type=Application\n"
+                             "Name=QTranslate\n"
+                             "Exec=%s\n"
+                             "X-GNOME-Autostart-enabled=true\n"
+                             % shlex.join(argv))
+            else:
                 try:
                     os.unlink(path)
                 except OSError:
