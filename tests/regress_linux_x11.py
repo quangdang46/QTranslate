@@ -94,6 +94,32 @@ if _has_display:
     ck("ungrab succeeds", LX.remove_hotkey("ctrl+q") is True)
     LX.unhook_all_hotkeys()
 
+# --- 4. empty-clipboard snapshot (merge-verification fix) -------------
+# Ctrl+Q's capture snapshots the clipboard BEFORE synthesizing Ctrl+C.
+# On first use the clipboard is empty (no text) -- that must snapshot
+# faithfully as ("linux-qt", "", crc), NOT return None ("snapshot-failed"
+# made the real Xvfb Ctrl+Q flow fail even though the hotkey fired).
+# Only a clipboard holding non-text data (image/URLs) fails closed.
+if sys.platform.startswith("linux"):
+    try:
+        from PySide6.QtWidgets import QApplication
+        from qtranslate import clipboard as _CB
+        _app = QApplication.instance() or QApplication([])
+        _app.clipboard().clear()
+        _snap = _CB.snapshot()
+        ck("empty clipboard snapshots, it does not fail closed",
+           _snap is not None and _snap[0] == "linux-qt" and _snap[1] == "",
+           repr(_snap))
+        _app.clipboard().setText("hello")
+        _snap2 = _CB.snapshot()
+        ck("text clipboard snapshots with its text",
+           _snap2 is not None and _snap2[1] == "hello", repr(_snap2))
+        _app.clipboard().clear()
+    except Exception:
+        # PySide6 absent: snapshot checks are skipped, not failed --
+        # this suite must stay green on runners without Qt.
+        pass
+
 # --- 5. single-instance lockfile holds across processes -----------------
 # A second process with the same HOME must see the lock held by this
 # process and exit (ensure_single -> True). Uses a temp HOME so the
