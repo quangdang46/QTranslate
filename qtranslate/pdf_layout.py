@@ -502,17 +502,13 @@ def _crop_frame(page, rot, w_vis, h_vis):
         return 0.0, 0.0, w_nat, h_nat
 
 
-def extract_blocks(path):
-    """-> (blocks, page_sizes, rotations). One list per page, plus each
-    page's NATURAL-frame CropBox (width, height) in points and its
-    /Rotate value. For quarter-turn pages the blocks are un-rotated
-    into the natural frame and shifted into crop-relative coordinates;
-    ``_render_pages`` un-rotates the raster to match and the writer
-    carries /Rotate onto the output page."""
+def iter_extract_blocks(path, report=None):
+    """Yield ``(page_no, blocks, (w, h), rotation)`` one page at a
+    time (issue #36 page streaming): the caller never holds every
+    page's extraction at once unless it chooses to collect them.
+    A page whose extraction raises yields no blocks and is counted
+    in ``report["failed_pages"]`` instead of silently vanishing."""
     import pdfplumber
-    blocks = []
-    sizes = []
-    rotations = []
     with pdfplumber.open(path) as pdf:
         for pno, page in enumerate(pdf.pages):
             w = float(page.width)
@@ -521,9 +517,7 @@ def extract_blocks(path):
                 rot = int(page.rotation or 0) % 360
             except Exception:
                 rot = 0
-            rotations.append(rot)
             ox, oy, cw, ch = _crop_frame(page, rot, w, h)
-            sizes.append((cw, ch))
             lines = []
             try:
                 raws = page.extract_text_lines() or []
@@ -539,6 +533,9 @@ def extract_blocks(path):
                         lines.extend(_lines_of(raw))
             except Exception:
                 lines = []
+                if report is not None:
+                    report.setdefault("failed_pages", []).append(pno)
+                    report["partial"] = True
             # mediabox -> crop-relative natural frame; ink outside the
             # crop box is invisible in the raster anyway
             kept = []
@@ -557,7 +554,25 @@ def extract_blocks(path):
                 page_blocks.extend(_group_blocks(band))
             for b in page_blocks:
                 b.page = pno
-            blocks.append(page_blocks)
+            yield pno, page_blocks, (cw, ch), rot
+
+
+def extract_blocks(path, report=None):
+    """-> (blocks, page_sizes, rotations). One list per page, plus each
+    page's NATURAL-frame CropBox (width, height) in points and its
+    /Rotate value. For quarter-turn pages the blocks are un-rotated
+    into the natural frame and shifted into crop-relative coordinates;
+    ``_render_pages`` un-rotates the raster to match and the writer
+    carries /Rotate onto the output page. Collecting wrapper over
+    ``iter_extract_blocks`` for callers that need every page."""
+    blocks, sizes, rotations = [], [], []
+    for _pno, page_blocks, size, rot in iter_extract_blocks(
+            path, report=report):
+        blocks.append(page_blocks)
+        sizes.append(size)
+        rotations.append(rot)
+    if report is not None:
+        report["pages"] = len(blocks)
     return blocks, sizes, rotations
 
 
@@ -801,33 +816,49 @@ def _ink_for(bg):
 _RENDER_SCALE = 216.0 / 72.0     # upstream renders at 216 DPI
 
 
-def _render_pages(path, count, rotations=None):
-    """pypdfium2 -> one PIL image per page at _RENDER_SCALE.
+def _iter_rendered_pages(path, count, rotations=None, report=None):
+    """Yield ``(page_no, PIL image)`` one page at a time (issue #36
+    page streaming: a long document's rasters are never all in RAM).
+    A page pdfium cannot render yields ``(page_no, None)`` and is
+    counted in ``report["render_failed_pages"]`` -- the caller draws
+    that page without its background instead of failing the whole
+    document or silently dropping the page.
 
     pdfium renders the VISUAL orientation; for quarter-turn pages the
     image is rotated back into the natural frame so it lines up with
     the un-rotated block coordinates. ``img.rotate(+r)`` undoes the
-    clockwise ``/Rotate r`` pdfium applied (PIL angles are CCW).
-    """
+    clockwise ``/Rotate r`` pdfium applied (PIL angles are CCW)."""
     import pypdfium2 as pdfium
     rotations = rotations or [0] * count
     doc = pdfium.PdfDocument(path)
     try:
-        out = []
-        for i in range(min(count, len(doc))):
-            page = doc[i]
-            try:
-                img = page.render(scale=_RENDER_SCALE).to_pil() \
-                    .convert("RGB")
-                rot = int(rotations[i]) if i < len(rotations) else 0
-                if rot:
-                    img = img.rotate(rot, expand=True)
-                out.append(img)
-            finally:
-                page.close()
-        return out
+        for i in range(count):
+            img = None
+            if i < len(doc):
+                page = doc[i]
+                try:
+                    img = page.render(scale=_RENDER_SCALE).to_pil() \
+                        .convert("RGB")
+                    rot = int(rotations[i]) if i < len(rotations) else 0
+                    if rot:
+                        img = img.rotate(rot, expand=True)
+                except Exception:
+                    img = None
+                finally:
+                    page.close()
+            if img is None and report is not None:
+                report.setdefault("render_failed_pages", []).append(i)
+                report["partial"] = True
+            yield i, img
     finally:
         doc.close()
+
+
+def _render_pages(path, count, rotations=None):
+    """All pages as a list -- collecting wrapper over
+    ``_iter_rendered_pages`` (kept for existing callers/tests)."""
+    return [img for _i, img in _iter_rendered_pages(path, count,
+                                                    rotations)]
 
 
 def _render_page_png(path, index):
@@ -857,7 +888,7 @@ def _render_page_png(path, index):
 
 
 def _translate_pdf_layout(path, out, translator, sl, tl,
-                          on_progress, is_cancelled=None):
+                          on_progress, is_cancelled=None, report=None):
     """The LAYOUT_AWARE path: translate at block granularity, keep the
     page as a rendered background, overlay fitted vector text."""
     from .document import (_progress, _translate_segment,
@@ -872,7 +903,8 @@ def _translate_pdf_layout(path, out, translator, sl, tl,
             "Layout-aware PDF translation needs pdfplumber, "
             "pypdfium2, reportlab and Pillow (%s)." % e)
 
-    blocks_per_page, sizes, rotations = extract_blocks(path)
+    blocks_per_page, sizes, rotations = extract_blocks(
+        path, report=report)
     bad = [r for r in rotations if r not in _ROT_SUPPORTED]
     if bad:
         # Arbitrary angles put pdfplumber's coords and the raster in
@@ -895,37 +927,47 @@ def _translate_pdf_layout(path, out, translator, sl, tl,
             from .document import DocumentCancelled
             raise DocumentCancelled()
         try:
-            b.translated = _translate_segment(b.text, translator, sl, tl)
+            b.translated = _translate_segment(
+                b.text, translator, sl, tl, report=report)
         except DocumentTranslationError:
             raise
         except Exception:
             b.translated = ""
+        if not (b.translated or "").strip():
+            # Left as the original text in the raster -- a partial
+            # result, counted and reported, never silently dropped.
+            if report is not None:
+                report["failed_blocks"] = \
+                    report.get("failed_blocks", 0) + 1
+                report["partial"] = True
         _progress(on_progress, n + 1, total, b.text[:80])
-
-    images = _render_pages(path, len(sizes), rotations)
-    if len(images) != len(sizes):
-        raise LayoutAwareUnavailable(
-            "Could not render every page for layout-aware output.")
+    if report is not None:
+        report["blocks"] = total
 
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfgen import canvas as rl_canvas
 
     c = rl_canvas.Canvas(out)
-    for pno, ((w_pt, h_pt), img) in enumerate(zip(sizes, images)):
+    # Stream: render -> draw -> release, one page at a time.
+    for pno, img in _iter_rendered_pages(path, len(sizes), rotations,
+                                         report=report):
+        (w_pt, h_pt) = sizes[pno]
         # reportlab's default page is A4; every page must be sized to
         # the source or the raster is stretched/clipped.
         c.setPageSize((w_pt, h_pt))
         # Blocks, raster and page box all live in the natural frame;
         # the source /Rotate rides onto the output below.
-        c.drawImage(ImageReader(img), 0, 0, width=w_pt, height=h_pt,
-                    preserveAspectRatio=False, mask="auto")
+        if img is not None:
+            c.drawImage(ImageReader(img), 0, 0, width=w_pt,
+                        height=h_pt, preserveAspectRatio=False,
+                        mask="auto")
         s = _RENDER_SCALE
         for b in blocks_per_page[pno]:
             if not b.translated or not b.translated.strip():
                 continue
             # pixel rect for background sampling
             rect = (b.x0 * s, b.top * s, b.x1 * s, b.bottom * s)
-            bg = _bg_color(img, rect)
+            bg = _bg_color(img, rect) if img is not None else (1, 1, 1)
             ink = _ink_for(bg)
             bw, bh = (b.x1 - b.x0), (b.bottom - b.top)
             # cover the source glyphs with the local background
@@ -933,8 +975,20 @@ def _translate_pdf_layout(path, out, translator, sl, tl,
             c.rect(b.x0, h_pt - b.bottom, bw, bh, stroke=0, fill=1)
             fit = fit_block(b.translated, b, bw, bh)
             if not fit:
+                if report is not None:
+                    report["failed_blocks"] = \
+                        report.get("failed_blocks", 0) + 1
+                    report["partial"] = True
                 continue
             size, lines = fit
+            if report is not None and \
+                    len(" ".join(lines).split()) < \
+                    len(b.translated.split()):
+                # fit_block clipped lines that overflowed the block:
+                # part of the translation is not shown -- partial.
+                report["clipped_blocks"] = \
+                    report.get("clipped_blocks", 0) + 1
+                report["partial"] = True
             font = _font_for_text("mono" if b.mono else "regular",
                                   bold=b.bold, italic=b.italic,
                                   text=b.translated)
@@ -959,6 +1013,10 @@ def _translate_pdf_layout(path, out, translator, sl, tl,
                             continue
                         except Exception:
                             pass
+                    if report is not None:
+                        report["failed_blocks"] = \
+                            report.get("failed_blocks", 0) + 1
+                        report["partial"] = True
                 y -= leading
         c.showPage()
     c.save()

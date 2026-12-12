@@ -3,8 +3,10 @@
 - OcrSpaceProvider (common::OcrSpaceProvider): POST multipart
   https://api.ocr.space/parse/image (apikey, language, isOverlayRequired)
   with format strings at .rdata (Boundary%08X Content-Disposition, ...).
-  API key stored in Options.json > Advanced > OcrApiKey; the public demo
-  key "helloworld" works for smoke tests.
+  API key stored in secrets.json (``ocr.apiKey``; legacy
+  Options.json > Advanced > OcrApiKey migrates there); it rides in
+  the multipart body, never the URL. The public demo key
+  "helloworld" works for smoke tests.
 """
 import json
 import urllib.error
@@ -16,12 +18,153 @@ import uuid
 OCR_HOST = "https://api.ocr.space/parse/image"
 _UA = {"User-Agent": "QTranslate-re/1.0"}
 
+# --- issue #36: cloud-upload consent + image cap ---------------------
+# Cloud OCR uploads the user's screenshot/page image to a third party.
+# That requires explicit opt-in: ``Ocr.CloudUploadConsent`` in
+# Options.json, default OFF (absent = off). The Qt callers prompt once
+# (``ensure_cloud_consent``) and persist the choice; ``ocr_text``
+# enforces it at the service layer so no caller can upload by
+# forgetting to ask. Offline stages (Vision/tesseract) and extension
+# recognisers the user installed are not gated.
+CONSENT_CONFIG_SECTION = "Ocr"
+CONSENT_CONFIG_KEY = "CloudUploadConsent"
+CLOUD_STAGES = ("ocrspace", "google-vision", "ai")
+DEMO_API_KEY = "helloworld"
+# ocr.space's free tier rejects files over ~1 MB; cap uploads there
+# and downscale instead of sending a multi-MB screenshot verbatim.
+MAX_CLOUD_IMAGE_BYTES = 1_000_000
+MAX_CLOUD_IMAGE_DIM = 4096
+
+
+def demo_key_warning(api_key):
+    """Warning string when the shared public demo key is in use."""
+    if (api_key or "") == DEMO_API_KEY:
+        return ("Warning: using the shared public OCR demo key "
+                "(\"helloworld\") — it is rate-limited and not private. "
+                "Set your own OCR API key in Options → Advanced.")
+    return ""
+
+
+def cloud_consent(cfg=None) -> bool:
+    """Persisted cloud-OCR opt-in. Default False (absent = off)."""
+    try:
+        if cfg is None:
+            from qtranslate import config as _C
+            cfg = _C.load() or {}
+        return bool((cfg.get(CONSENT_CONFIG_SECTION, {}) or {})
+                    .get(CONSENT_CONFIG_KEY, False))
+    except Exception:
+        return False
+
+
+_persisted_cloud_consent = cloud_consent
+
+
+def set_cloud_consent(value, cfg=None) -> bool:
+    """Persist the opt-in flag (load-modify-save, like other pages)."""
+    try:
+        from qtranslate import config as _C
+        if cfg is None:
+            cfg = _C.load() or {}
+        cfg.setdefault(CONSENT_CONFIG_SECTION, {})[
+            CONSENT_CONFIG_KEY] = bool(value)
+        _C.save(cfg)
+        return True
+    except Exception:
+        return False
+
+
+def consent_prompt_text(api_key="") -> str:
+    text = ("OCR may upload this image to a cloud OCR service "
+            "(ocr.space / Google Vision / AI) if offline OCR cannot "
+            "read it. The image leaves this device.\n\n"
+            "Allow cloud OCR?")
+    warn = demo_key_warning(api_key)
+    return text + ("\n\n" + warn if warn else "")
+
+
+def ensure_cloud_consent(parent=None, api_key="") -> bool:
+    """Qt confirm dialog, first time only; persists on opt-in.
+
+    Returns True when cloud OCR may proceed (already consented, or
+    the user just confirmed). The "remember" checkbox controls
+    persistence only -- confirming without it allows this run and
+    asks again next time. Headless/no-Qt returns the persisted flag,
+    never a silent yes."""
+    if cloud_consent():
+        return True
+    try:
+        from PySide6.QtWidgets import QCheckBox, QMessageBox
+    except Exception:
+        return False
+    box = QMessageBox(parent)
+    box.setWindowTitle("Allow cloud OCR?")
+    box.setText(consent_prompt_text(api_key))
+    box.setIcon(QMessageBox.Icon.Question)
+    remember = QCheckBox("Remember my choice (allow cloud OCR)")
+    remember.setChecked(True)
+    box.setCheckBox(remember)
+    box.setStandardButtons(QMessageBox.StandardButton.Yes
+                           | QMessageBox.StandardButton.No)
+    box.setDefaultButton(QMessageBox.StandardButton.No)
+    if box.exec() != QMessageBox.StandardButton.Yes:
+        return False
+    if remember.isChecked():
+        set_cloud_consent(True)
+    return True
+
+
+def prepare_cloud_image(image_bytes, max_bytes=MAX_CLOUD_IMAGE_BYTES,
+                        max_dim=MAX_CLOUD_IMAGE_DIM) -> bytes:
+    """Cap an image before cloud upload: downscale/re-encode until
+    it fits ``max_bytes`` and ``max_dim``. Small images pass through
+    byte-identical. Raises ValueError when the image cannot be
+    shrunk under the cap (never upload oversized silently)."""
+    data = image_bytes or b""
+    if len(data) <= max_bytes:
+        # Still enforce the dimension cap when we can read the size
+        # cheaply; an unreadable small payload is the service's call.
+        try:
+            from PIL import Image
+            import io
+            with Image.open(io.BytesIO(data)) as img:
+                if max(img.size) <= max_dim:
+                    return data
+        except Exception:
+            return data
+    try:
+        from PIL import Image
+        import io
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as exc:
+        raise ValueError(
+            "image is %d bytes (cap %d) and cannot be downscaled "
+            "(%s); not uploading" % (len(data), max_bytes, exc))
+    if max(img.size) > max_dim:
+        img.thumbnail((max_dim, max_dim))
+    for scale in (1.0, 0.75, 0.5, 0.35, 0.25):
+        cur = img if scale == 1.0 else img.resize(
+            (max(1, int(img.width * scale)),
+             max(1, int(img.height * scale))))
+        for quality in (85, 70, 55, 40):
+            buf = io.BytesIO()
+            cur.save(buf, format="JPEG", quality=quality)
+            if buf.tell() <= max_bytes:
+                return buf.getvalue()
+    raise ValueError(
+        "image cannot be downscaled under %d bytes; not uploading"
+        % max_bytes)
+
 # Last stage failure recorded by _ocr_stage, so callers can tell a
 # rate-limit (HTTP 429) apart from "no backend installed" apart from
 # "the service could not be reached" (document.py maps it to an
 # honest DocumentTranslationError). Reset at the start of every
 # ocr_text call; "" means no stage recorded a failure.
 last_error = ""
+
+# Demo-key warning from the most recent cloud attempt ("" = none),
+# so callers can surface it next to the OCR result.
+last_warning = ""
 
 
 def _note_error(msg):
@@ -80,7 +223,15 @@ def _native_multipart(image_bytes: bytes, api_key: str, lang: str,
 
 def ocr_space(image_bytes: bytes, api_key: str = "helloworld",
               lang: str = "eng", overlay: bool = False) -> dict:
-    """Upload image bytes, return parsed JSON (matches native multipart layout)."""
+    """Upload image bytes, return parsed JSON (matches native multipart layout).
+
+    The image is capped/downscaled first (issue #36) and the demo-key
+    warning is recorded on ``last_warning`` when the shared key is
+    used. Consent is enforced by ``ocr_text``; direct callers of this
+    low-level upload must have obtained it."""
+    global last_warning
+    last_warning = demo_key_warning(api_key)
+    image_bytes = prepare_cloud_image(image_bytes)
     body, marker = _native_multipart(image_bytes, api_key, lang, overlay)
     req = urllib.request.Request(
         OCR_HOST, data=body,
@@ -305,7 +456,7 @@ def _ocr_stage(name, image_bytes, lang, api_key):
             return None
     if name == "google-vision":
         # plugins/google-services GoogleOCRService: Cloud Vision
-        # TEXT_DETECTION, gated on General.GoogleVisionApiKey like the
+        # TEXT_DETECTION, gated on the Google Vision API key like the
         # Kotlin plugin's conditional service registration.
         # extract_text returns None on any failure (no key included)
         # and ("", lang) when it ran but found no text -- the two must
@@ -313,7 +464,8 @@ def _ocr_stage(name, image_bytes, lang, api_key):
         # found nothing" and mask a fully failed OCR run.
         try:
             from qtranslate.services import google_vision as _GV
-            res = _GV.extract_text(image_bytes, lang)
+            res = _GV.extract_text(prepare_cloud_image(image_bytes),
+                                   lang)
             if res is None:
                 return None
             return res[0] or ""
@@ -327,14 +479,15 @@ def _ocr_stage(name, image_bytes, lang, api_key):
         # nothing" ("") -- returning "" would mask a fully failed run.
         try:
             from qtranslate.services import ai_translate as _AI
-            return (_AI.vision_ocr(image_bytes, lang).get("text") or "")
+            return (_AI.vision_ocr(prepare_cloud_image(image_bytes),
+                                   lang).get("text") or "")
         except Exception:
             return None
     return None
 
 
 def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
-             lang: str = "eng") -> str:
+             lang: str = "eng", cloud_consent=None) -> str:
     """Convenience: return just the parsed text of the first result.
 
     Order: extension recognizers, then the platform OFFLINE engine
@@ -351,9 +504,20 @@ def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
     returned only when at least one stage ran and found no text. The
     RuntimeError names the last recorded stage failure (e.g. the
     ocr.space HTTP status) and whether tesseract is installed, so
-    callers can tell 429 vs unreachable vs no-backend apart."""
-    global last_error
+    callers can tell 429 vs unreachable vs no-backend apart.
+
+    Issue #36 consent gate: cloud stages (ocr.space / Google Vision /
+    AI) run only with explicit opt-in -- ``cloud_consent=True`` from a
+    caller that just prompted, or the persisted
+    ``Ocr.CloudUploadConsent`` flag (default off) when
+    ``cloud_consent`` is None. Without consent only offline/extension
+    stages run, and a total failure says consent is required instead
+    of uploading silently."""
+    global last_error, last_warning
     last_error = ""
+    last_warning = ""
+    consent = cloud_consent if cloud_consent is not None \
+        else _persisted_cloud_consent()
     ext = _extension_ocr(image_bytes, lang, api_key)
     if ext is not None:
         return ext
@@ -361,7 +525,11 @@ def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
     order = ([pref] if pref else []) + [s for s in _OCR_STAGES
                                       if s != pref]
     ran = False
+    blocked_cloud = False
     for stage in order:
+        if stage in CLOUD_STAGES and not consent:
+            blocked_cloud = True
+            continue
         out = _ocr_stage(stage, image_bytes, lang, api_key)
         if out:
             return out
@@ -373,6 +541,12 @@ def ocr_text(image_bytes: bytes, api_key: str = "helloworld",
     tess = ("tesseract is not installed"
             if shutil.which("tesseract") is None
             else "tesseract found no text")
+    if blocked_cloud and not last_error:
+        raise RuntimeError(
+            "OCR failed: cloud OCR consent not given, so the image "
+            "was not uploaded, and no offline OCR backend could "
+            "read it (%s). Allow cloud OCR when prompted, or "
+            "install tesseract." % tess)
     detail = last_error or "no OCR backend could be reached"
     raise RuntimeError(
         "OCR failed: no backend could read the image (%s; %s)."

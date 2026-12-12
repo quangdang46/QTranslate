@@ -1,12 +1,12 @@
 ﻿Splošne vroče tipke (privzete vrednosti):
 Double Ctrl => Prikaži glavno okno (s prevodom izbranega besedila, če obstaja)
 Ctrl+Q => Prevedi izbrano besedilo in ga prikaži v pojavnem oknu
-Ctrl+Shift+Q => Prikaži okno slovarja 
+Ctrl+D => Prikaži okno slovarja 
 Ctrl+E => Poslušaj izbrano besedilo
 
 Vroče tipke glavnega okna:
 Ctrl+Enter => Prevedi besedilo
-Ctrl+N => Počisti trenutni prevod
+Ctrl+Shift+X => Počisti trenutni prevod
 Ctrl+D => Prikaži slovar
 Ctrl+Alt+1..9 => Prikaži slovar z izbrano 1..9-to prevajalsko storitvijo.
 Ctrl+H => Prikaži zgodovino prevoda

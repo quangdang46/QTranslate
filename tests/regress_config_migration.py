@@ -282,8 +282,11 @@ ck("no tmp file is left behind after the retry",
 # or silently drop the write.
 _lock["left"] = 10 ** 9
 os.replace = _locked_replace
-_real_sleep = C.time.sleep
-C.time.sleep = lambda _s: None
+# The retry lives in atomic_io.atomic_write_text (unique tmp + lock +
+# replace retry shared by config/secrets/history), so patch its sleep.
+from qtranslate import atomic_io as _aio
+_real_sleep = _aio.time.sleep
+_aio.time.sleep = lambda _s: None
 try:
     try:
         C.save({"Appearance": {"PopupIcons": 30}}, opts)
@@ -292,7 +295,7 @@ try:
         _raised = True
 finally:
     os.replace = _real_replace
-    C.time.sleep = _real_sleep
+    _aio.time.sleep = _real_sleep
 ck("save raises when the lock never clears", _raised)
 ck("the old file survives a failed save",
    (C.load(opts) or {}).get("Appearance", {}).get("PopupIcons") == 28,

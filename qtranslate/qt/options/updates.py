@@ -20,7 +20,8 @@ from PySide6.QtCore import QObject, Signal
 from qtranslate import update_check
 
 from .base import OptionsBase, cfg_section, cfg_set, check, panel, \
-    button
+    button, label
+from qtranslate_style import DIM
 
 
 class _UpdateBridge(QObject):
@@ -44,6 +45,15 @@ class UpdatesPage(OptionsBase):
               ).toggled.connect(
             lambda v: cfg_set("Update", "CheckForUpdates", bool(v)))
         panel(self, 153, 63, 481, 230)
+        guide = label(
+            self, 175, 120,
+            "No update check has run yet in this session.\n"
+            "Press \u201cCheck now\u201d to look for a new version; "
+            "release notes\nwill appear here when one is available.",
+            color=DIM)
+        guide.setWordWrap(True)
+        guide.setFixedSize(437, 60)
+        self._update_guide = guide
         if not hasattr(self, "_update_bridge"):
             self._update_bridge = _UpdateBridge()
             # cls.build(self) runs with the SHELL as self, so the

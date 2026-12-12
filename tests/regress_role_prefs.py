@@ -26,7 +26,8 @@ _fd, _tmp = tempfile.mkstemp(suffix=".json")
 os.close(_fd)
 _C.DEFAULT_PATH = _tmp
 _C.save({"General": {"PreferredServices": {"ocr": "ai",
-                                           "tts": "bing"}}})
+                                           "tts": "bing"}},
+         "Ocr": {"CloudUploadConsent": True}})
 
 from qtranslate.services import ocr as OCR  # noqa: E402
 
@@ -71,7 +72,8 @@ finally:
     OCR._ocr_stage = orig_stage
 
 # unknown pref -> default order
-_C.save({"General": {"PreferredServices": {"ocr": "bogus"}}})
+_C.save({"General": {"PreferredServices": {"ocr": "bogus"}},
+         "Ocr": {"CloudUploadConsent": True}})
 calls.clear()
 OCR._ocr_stage = fake_stage
 try:
@@ -82,7 +84,8 @@ try:
 finally:
     OCR._ocr_stage = orig_stage
 _C.save({"General": {"PreferredServices": {"ocr": "ai",
-                                           "tts": "bing"}}})
+                                           "tts": "bing"}},
+         "Ocr": {"CloudUploadConsent": True}})
 
 # ---- TTS: preferred backend first; "system" skips online ----------
 from qtranslate import player as PL  # noqa: E402

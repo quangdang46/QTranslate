@@ -42,3 +42,4 @@ sdksrc/*.egg-info/
 cron_reminders.log
 cron_work.log
 reminders.log
+*.json.lock

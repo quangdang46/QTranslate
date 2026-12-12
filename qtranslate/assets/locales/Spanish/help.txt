@@ -1,12 +1,12 @@
 ﻿Atajos globales (valores por defecto):
 Doble Ctrl => Mostrar ventana principal (Con traducción del texto seleccionado, si hay alguno)
 Ctrl+Q => Traducir texto seleccionado y mostrar en ventana emergente
-Ctrl+Shift+Q => Mostrar ventana de diccionario
+Ctrl+D => Mostrar ventana de diccionario
 Ctrl+E => Escuchar texto seleccionado
 
 Atajos de ventana principal:
 Ctrl+Enter => Traducir texto
-Ctrl+N => Limpiar traducción actual
+Ctrl+Shift+X => Limpiar traducción actual
 Ctrl+D => Mostrar diccionario
 Ctrl+Alt+1..9 => Mostrar diccionario con 1..9º servicio de traducción seleccionado
 Ctrl+H => Mostrar historial de traducciones

@@ -141,8 +141,54 @@ def _enabled_dict_keys(cfg: dict | None = None):
         return None
 
 
+DICT_BUDGET_SECONDS = 20.0
+
+# UI-facing failure string, deliberately distinct from
+# dict_render.NO_RESULTS ("No results found for ..."): a lookup whose
+# services errored/timed out must not read as "the word has no entry".
+LOOKUP_FAILED = ("Dictionary lookup failed for '%s' — the dictionary "
+                 "services could not be reached (%s). This does not "
+                 "mean there are no results; check the connection "
+                 "and try again.")
+
+
+def _ask_one(fn, word, dsl, target, left):
+    """One dictionary service under the remaining budget.
+
+    Returns ``(frag, error)``: exactly one is meaningful. Runs on a
+    daemon thread joined for ``left`` seconds inside a session
+    deadline scope, so a hung service (or its Retry-After sleep)
+    cannot outlive the fan-out budget; ``left=None`` = unbounded."""
+    if left is None:
+        try:
+            return fn(word, dsl, target), None
+        except Exception as exc:
+            return None, exc
+    if left <= 0:
+        return None, TimeoutError("dictionary budget exhausted")
+    import threading
+    box = {}
+
+    def work():
+        try:
+            from qtranslate import session as _S
+            with _S.deadline_scope(left):
+                box["frag"] = fn(word, dsl, target)
+        except Exception as exc:
+            box["error"] = exc
+
+    t = threading.Thread(target=work, daemon=True, name="qt-dict")
+    t.start()
+    t.join(left)
+    if t.is_alive():
+        return None, TimeoutError(
+            "timed out after %.1fs (dictionary budget)" % left)
+    return box.get("frag"), box.get("error")
+
+
 def search(word: str, exact: bool = True, services=None, target: str = "vi",
-           cfg: dict | None = None):
+           cfg: dict | None = None, budget=DICT_BUDGET_SECONDS,
+           report: dict | None = None):
     """Look ``word`` up. Returns ``(cards, summary)``.
 
     ``cards`` is the list the renderer takes -- ``(kind, title, text)``
@@ -156,15 +202,33 @@ def search(word: str, exact: bool = True, services=None, target: str = "vi",
     resurrect services the user unchecked on the Services page. An
     explicit ``services`` list is still honoured, but intersected with
     the enabled set -- a disabled id cannot be queried by name either.
+
+    Issue #36: the fan-out is time-boxed to ``budget`` seconds TOTAL
+    (``None`` = unbounded), and service errors/timeouts are distinct
+    from an empty result: with no cards and at least one error the
+    summary is ``LOOKUP_FAILED``, not "No results found". ``report``,
+    when given, is filled with ``errors`` [(key, message)],
+    ``timed_out`` [key], ``partial`` (cards AND errors) and
+    ``budget_exhausted``.
     """
+    import time as _time
     from qtranslate import dict_render as _DR
     from qtranslate import registry as _RG
 
     word = (word or "").strip()[:500]
+    errors = []
+    timed_out = []
+    if report is not None:
+        report.update(errors=errors, timed_out=timed_out,
+                      partial=False, budget_exhausted=False)
     if not word:
         return [], ""
 
     dsl = dictionary_language(cfg)
+    deadline = None if budget is None else _time.monotonic() + budget
+
+    def left():
+        return None if deadline is None else deadline - _time.monotonic()
 
     cards = []
     # The offline dictionaries first (native's OfflineDictionaries list).
@@ -179,8 +243,8 @@ def search(word: str, exact: bool = True, services=None, target: str = "vi",
                     cards.append(("xdxf",
                                   path.split("/")[-1].split("\\")[-1],
                                   frag[:8000]))
-            except Exception:
-                pass
+            except Exception as exc:
+                errors.append(("xdxf", str(exc)[:200]))
     except Exception:
         pass
 
@@ -200,16 +264,26 @@ def search(word: str, exact: bool = True, services=None, target: str = "vi",
     if enabled_keys is not None:
         names = [k for k in names
                  if k in enabled_keys or k in ext]
-    for key in names:
-        fn = ext.get(key) or _RG.DICTS.get(key)
-        if fn is None:
-            continue
-        try:
-            frag = fn(word, dsl, target)
-        except Exception:
-            continue
-        if frag:
-            cards.append((key, key, frag[:8000]))
+    def ask(keys):
+        for key in keys:
+            fn = ext.get(key) or _RG.DICTS.get(key)
+            if fn is None:
+                continue
+            frag, exc = _ask_one(fn, word, dsl, target, left())
+            if exc is not None:
+                errors.append((key, str(exc)[:200]
+                               or exc.__class__.__name__))
+                if isinstance(exc, TimeoutError):
+                    timed_out.append(key)
+                if deadline is not None and left() <= 0:
+                    if report is not None:
+                        report["budget_exhausted"] = True
+                    break
+                continue
+            if frag:
+                cards.append((key, key, frag[:8000]))
+
+    ask(names)
 
     if not cards and services is not None and len(names) == 1:
         # A single-service lookup that returns nothing must not end
@@ -222,21 +296,23 @@ def search(word: str, exact: bool = True, services=None, target: str = "vi",
                 if k not in names
                 and (enabled_keys is None or k in enabled_keys)]
         rest += [k for k in ext if k not in names]
-        for key in rest:
-            fn = ext.get(key) or _RG.DICTS.get(key)
-            if fn is None:
-                continue
-            try:
-                frag = fn(word, dsl, target)
-            except Exception:
-                continue
-            if frag:
-                cards.append((key, key, frag[:8000]))
+        ask(rest)
 
     summary = "\n\n".join("===== %s =====\n%s" % (t, f[:800])
                           for _k, t, f in cards)
     if not summary:
-        summary = _DR.NO_RESULTS % word
+        if errors:
+            detail = "; ".join("%s: %s" % e for e in errors[:3])
+            summary = LOOKUP_FAILED % (word, detail)
+        else:
+            summary = _DR.NO_RESULTS % word
+    elif errors:
+        summary += ("\n\n[partial: %d dictionary service(s) failed: %s]"
+                    % (len(errors),
+                       ", ".join(k for k, _m in errors)))
+    if report is not None:
+        report["partial"] = bool(cards and errors)
+        report["error"] = bool(errors and not cards)
     return cards, summary
 
 

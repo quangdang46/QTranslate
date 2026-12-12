@@ -1,12 +1,12 @@
 ﻿Global hotkeys (nilai bawaan):
 Double Ctrl => Tampilkan jendela utama (dengan terjemahan teks yang dipilih, jika ada)
 Ctrl+Q => Terjemahkan teks yang dipilih dan tampilkan pada jendela popup
-Ctrl+Shift+Q => Tampilkan jendela kamus
+Ctrl+D => Tampilkan jendela kamus
 Ctrl+E => Dengarkan teks yang dipilih
 
 Main window hotkeys:
 Ctrl+Enter => Terjemahkan teks
-Ctrl+N => Hapus terjemahan saat ini
+Ctrl+Shift+X => Hapus terjemahan saat ini
 Ctrl+D => Tampilkan kamus
 Ctrl+Alt+1..9 => Tampilkan kamus dengan layanan terjemahan 1..9th yang dipilih
 Ctrl+H => Tampilkan riwayat terjemahan

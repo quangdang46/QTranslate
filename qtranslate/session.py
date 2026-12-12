@@ -21,6 +21,39 @@ _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 _IDEMPOTENT_METHODS = {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
 _MAX_RETRY_AFTER_SECONDS = 600
 
+# Issue #36: a total wall-clock budget for a fan-out (detect chain,
+# dictionary search). Thread-local because fan-out workers run on
+# their own threads; nested scopes keep the EARLIEST deadline.
+# ``_net_open`` honours it: per-attempt timeout is capped at the
+# remaining budget and a Retry-After/backoff sleep that would outlive
+# the budget is not taken (the original error surfaces instead).
+import contextlib
+import threading as _threading
+
+_deadline_state = _threading.local()
+
+
+def remaining_budget():
+    """Seconds left in the current deadline scope, or None."""
+    end = getattr(_deadline_state, "end", None)
+    if end is None:
+        return None
+    return max(0.0, end - time.monotonic())
+
+
+@contextlib.contextmanager
+def deadline_scope(seconds):
+    """Bound every ``_net_open`` in this thread to ``seconds`` total."""
+    prev = getattr(_deadline_state, "end", None)
+    end = time.monotonic() + max(0.0, float(seconds))
+    if prev is not None:
+        end = min(end, prev)
+    _deadline_state.end = end
+    try:
+        yield
+    finally:
+        _deadline_state.end = prev
+
 
 def net_options() -> dict:
     """Internet + Proxy sections of Options.json (Timeout ms, proxy).
@@ -183,9 +216,31 @@ def _net_open(req, opener=None, data=None, timeout=None):
     attempts = 1 + (opts["max_retries"] if opts["retry_enabled"] else 0)
     proxy = opts["proxy"]
     method = (req.get_method() or "GET").upper()
+
+    def _budgeted_wait(wait):
+        """Sleep for a retry, capped by the deadline scope (issue #36).
+
+        Returns False when the wait (Retry-After or backoff) would
+        consume the whole remaining budget -- retrying after it could
+        not finish inside the budget, so the caller surfaces the
+        original error now instead of sleeping past the deadline."""
+        left = remaining_budget()
+        if left is not None and wait >= left:
+            return False
+        time.sleep(min(wait, _MAX_RETRY_AFTER_SECONDS))
+        return remaining_budget() is None or remaining_budget() > 0
+
     for i in range(attempts):
+        left = remaining_budget()
+        if left is not None:
+            if left <= 0:
+                raise TimeoutError(
+                    "network budget exhausted before request")
+            timeout_i = min(timeout, left)
+        else:
+            timeout_i = timeout
         try:
-            return _open_once(req, opener, proxy, timeout)
+            return _open_once(req, opener, proxy, timeout_i)
         except urllib.error.HTTPError as e:
             if getattr(e, "code", None) == 429:
                 # .tmp ServiceError.RateLimitError.retryAfterSeconds: the
@@ -205,7 +260,8 @@ def _net_open(req, opener=None, data=None, timeout=None):
                 # upstream's "twice the last, plus jitter".
                 wait = (opts["retry_delay"] * (2 ** i)
                         + random.uniform(0, opts["retry_delay"] * 0.25))
-            time.sleep(min(wait, _MAX_RETRY_AFTER_SECONDS))
+            if not _budgeted_wait(wait):
+                raise
         except (urllib.error.URLError, TimeoutError, ConnectionError,
                 socket.timeout, OSError):
             # Network-level failures (DNS, refused, reset, read timeout)
@@ -216,7 +272,8 @@ def _net_open(req, opener=None, data=None, timeout=None):
                 raise
             wait = (opts["retry_delay"] * (2 ** i)
                     + random.uniform(0, opts["retry_delay"] * 0.25))
-            time.sleep(min(wait, _MAX_RETRY_AFTER_SECONDS))
+            if not _budgeted_wait(wait):
+                raise
 
 
 def _jar_opener():

@@ -606,13 +606,28 @@ class ExtensionAPI:
 
     # Keys that must never be handed to extension code: credentials and
     # secrets stay host-side (the Kotlin host keeps them in a SecretStore).
+    # Suffix-based, case-insensitive (issue #36): an exact-name set let
+    # DeeplApiKey/GoogleVisionApiKey/LibreTranslateApiKey straight
+    # through, and the next provider key would leak the same way. Any
+    # key ENDING in one of these is a credential by construction.
+    _SECRET_SUFFIXES = ("apikey", "api_key", "password", "token",
+                        "secret")
+    # Kept for callers/tests that read the old exact set; the suffix
+    # rule above is what _redact/get_config actually enforce.
     _SECRET_KEYS = {"OcrApiKey", "Password", "ApiKey", "Token", "Secret"}
+
+    @classmethod
+    def _is_secret_key(cls, key):
+        return isinstance(key, str) and key.lower().endswith(
+            cls._SECRET_SUFFIXES)
 
     @classmethod
     def _redact(cls, section, data):
         if not isinstance(data, dict):
             return data
-        return {k: ("***" if k in cls._SECRET_KEYS else v)
+        return {k: ("***" if cls._is_secret_key(k)
+                    else cls._redact(section, v)
+                    if isinstance(v, dict) else v)
                 for k, v in data.items()}
 
     def get_config(self, section=None, key=None, default=None):
@@ -626,7 +641,7 @@ class ExtensionAPI:
             sec = (cfg.get(section) or {}) if isinstance(cfg, dict) else {}
             if key is None:
                 return self._redact(section, sec)
-            if key in self._SECRET_KEYS:
+            if self._is_secret_key(key):
                 return default
             return sec.get(key, default)
         except Exception:

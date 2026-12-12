@@ -72,7 +72,12 @@ class BasicsPage(OptionsBase):
         # checkbox reads the real state and writes it back on toggle,
         # the way the tkinter view did before its removal.
         present, set_present = startup_entry()
-        box = check(self, 160, 55, "Start with Windows", present)
+        import sys as _sys
+        _startup_label = {
+            "win32": "Start with Windows",
+            "darwin": "Start at login",
+        }.get(_sys.platform, "Start on login")
+        box = check(self, 160, 55, _startup_label, present)
         box.toggled.connect(set_present)
 
         label(self, 158, 77, "Interface language:")

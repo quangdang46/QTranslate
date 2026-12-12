@@ -1,12 +1,12 @@
 ﻿Systemowe skróty klawiszowe (wartości domyślne):
 Podwójne naciśnięcie na Ctrl => Pokaże główne okno (z tłumaczeniem zaznaczonego tekstu, jeśli istnieje)
 Ctrl+Q => Przetłumaczy zaznaczony tekst i pokaże w wyskakującym oknie
-Ctrl+Shift+Q => Pokaże okno słownika
+Ctrl+D => Pokaże okno słownika
 Ctrl+E => Czyta zaznaczony tekst
 
 Skróty klawiszowe:
 Ctrl+Enter => Tłumaczy tekst w oknie głównym
-Ctrl+N => Wyczyści bieżące tłumaczenie
+Ctrl+Shift+X => Wyczyści bieżące tłumaczenie
 Ctrl+D => Pokaże słownik
 Ctrl+Alt+1..9 => Pokaż słownik wybrany z 1..9 serwisów tłumaczeń
 Ctrl+H => Pokaż historię tłumaczeń

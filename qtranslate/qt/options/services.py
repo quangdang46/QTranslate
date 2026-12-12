@@ -63,12 +63,12 @@ class ServicesPage(OptionsBase):
     # Grew for the port-owned "Service presets" and "Preferred
     # services" groups below the measured list (same precedent as
     # Basics/Languages/Advanced).
-    SIZE = (644, 486)
+    SIZE = (644, 514)
     CHROME = dict(OptionsBase.CHROME)
-    CHROME["panel"] = (4, 29, 142, 448)
-    CHROME["shadow_row"] = (3, 477, 144, 1)
-    CHROME["rule"] = (482, 3, 638)
-    CHROME["buttons"] = {k: (x, y + 124, w, sh)
+    CHROME["panel"] = (4, 29, 142, 476)
+    CHROME["shadow_row"] = (3, 505, 144, 1)
+    CHROME["rule"] = (510, 3, 638)
+    CHROME["buttons"] = {k: (x, y + 152, w, sh)
                          for k, (x, y, w, sh)
                          in OptionsBase.CHROME["buttons"].items()}
 

@@ -58,6 +58,16 @@ class Result:
     # code pair turned out to be formatter state — sketch §3a). The integer
     # index is the shared vocabulary across all five provider tables.
     source_language: int | None = None
+    # Issue #36: the answering provider's text limit cut the input, so
+    # ``text`` translates only a prefix of what the user asked for.
+    # Appended last (append-only rule above); ``note`` carries the
+    # human-readable counts for surfaces that only show the note.
+    truncated: bool = False
+
+    @property
+    def partial(self) -> bool:
+        """Alias for ``truncated``: a partial (prefix-only) answer."""
+        return self.truncated
 
     @property
     def ok(self) -> bool:

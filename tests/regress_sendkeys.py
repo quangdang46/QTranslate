@@ -43,12 +43,14 @@ kb = _FakeKB()
 ck("send delivers and reports True",
    SK.send("ctrl+c", backend=kb) is True and kb.sent == ["ctrl+c"],
    str(kb.sent))
-ck("write_text delivers, capped at the limit",
+ck("write_text delivers in chunks, never truncates (#35)",
    SK.write_text("x" * 3000, backend=kb) is True
-   and kb.written == ["x" * 2000], str(len(kb.written[0])))
-ck("write_text honors a custom limit",
+   and "".join(kb.written) == "x" * 3000
+   and [len(w) for w in kb.written] == [2000, 1000],
+   str([len(w) for w in kb.written]))
+ck("write_text honors a custom chunk limit",
    SK.write_text("abcdef", backend=kb, limit=3) is True
-   and kb.written[-1] == "abc")
+   and kb.written[-2:] == ["abc", "def"])
 ck("write_text(None) writes empty",
    SK.write_text(None, backend=kb) is True and kb.written[-1] == "")
 

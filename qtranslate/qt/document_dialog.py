@@ -26,6 +26,10 @@ class DocumentTranslationDialog(QDialog):
         self.app = app
         self.setWindowTitle("Translate document")
         self.setModal(False)
+        # #34: the dialog opened at its bare minimum (~360px), clipping
+        # the placeholders and the PDF-mode combo. Give paths room.
+        self.setMinimumSize(580, 280)
+        self.resize(580, 280)
         self._input = None
         self._output = None
         self._fmt = None
@@ -47,7 +51,10 @@ class DocumentTranslationDialog(QDialog):
             box = QWidget()
             h = QHBoxLayout(box)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(QLabel(title))
+            lab = QLabel(title)
+            lab.setFixedWidth(52)
+            h.addWidget(lab)
+            field.setMinimumWidth(320)
             h.addWidget(field, 1)
             b = QPushButton(btn_text)
             b.clicked.connect(pick)
@@ -134,6 +141,7 @@ class DocumentTranslationDialog(QDialog):
         if path:
             self.out_field.setText(path)
             self._output = path
+            self._refresh_validity()
 
     def open_with(self, path):
         """openWith(file): prefill input, suggest output, show."""
@@ -164,6 +172,31 @@ class DocumentTranslationDialog(QDialog):
             return "text_only"
         return "layout_aware"
 
+    def _refresh_validity(self):
+        """Translate is enabled only with a real input file and a
+        distinct, writable-directory output path (#34)."""
+        ok = False
+        why = "Choose a document to translate."
+        if self._input and os.path.isfile(self._input):
+            if not self._output:
+                why = "Choose an output file."
+            elif os.path.abspath(self._output) == \
+                    os.path.abspath(self._input):
+                why = "Output must differ from the input file."
+            elif not os.path.isdir(
+                    os.path.dirname(os.path.abspath(self._output))):
+                why = "Output folder does not exist."
+            else:
+                ok = True
+                why = "Ready."
+        elif self._input:
+            why = "Input file does not exist."
+        if not self._running:
+            self.primary.setEnabled(ok)
+            if not getattr(self, "_done_output", None):
+                self.status.setText(why)
+        return ok
+
     def _suggest_output(self):
         if not self._input:
             return
@@ -171,9 +204,8 @@ class DocumentTranslationDialog(QDialog):
         self._output = DOC.default_output(self._input, self._fmt, mode)
         self.out_field.setText(self._output)
         self.out_btn.setEnabled(True)
-        self.primary.setEnabled(True)
         self.primary.setText("Translate")
-        self.status.setText("Ready.")
+        self._refresh_validity()
 
     def closeEvent(self, event):
         # Upstream windowClosing -> cancelOrClose: closing mid-run
@@ -239,6 +271,15 @@ class DocumentTranslationDialog(QDialog):
                 ocr_lang = ocr_language(ocr_lang)
             except Exception:
                 ocr_lang = "eng"
+        # Issue #36: explicit opt-in before page images may be
+        # uploaded to cloud OCR (first time only, persisted).
+        consent = None
+        if ocr:
+            try:
+                from qtranslate.services.ocr import ensure_cloud_consent
+                consent = ensure_cloud_consent(self, ocr_key)
+            except Exception:
+                consent = False
         self._running = True
         self._cancel = False
         self._done_output = None
@@ -246,9 +287,10 @@ class DocumentTranslationDialog(QDialog):
         self.primary.setEnabled(True)
         self.close_btn.setEnabled(False)
         import threading
+        self._report = {}
         threading.Thread(target=self._worker,
                          args=(translator, sl, tl, mode, ocr, ocr_key,
-                               ocr_lang),
+                               ocr_lang, consent),
                          daemon=True).start()
 
     def _engine_translator(self, service):
@@ -258,6 +300,16 @@ class DocumentTranslationDialog(QDialog):
 
         def call(text, sl, tl):
             res = engine.translate(service, text, tl, sl)
+            if not getattr(res, "ok", False):
+                raise RuntimeError(
+                    getattr(res, "text", "")
+                    or "translation failed for a document segment")
+            if getattr(res, "truncated", False):
+                # Never write a prefix-only translation into the
+                # document as if it were the whole segment.
+                raise RuntimeError(
+                    getattr(res, "note", "")
+                    or "segment truncated by provider limit")
             return getattr(res, "text", "") or ""
         # .tmp SegmentTranslation.translateIndexed: when the resolved
         # translator is also a BatchTranslator its segments pack into
@@ -268,6 +320,11 @@ class DocumentTranslationDialog(QDialog):
         # resolves ONE translator for documents and has no fallback
         # chain inside them either.
         fn = _RG.TRANSLATORS.get(service)
+        try:
+            from qtranslate.reliability import provider_text_limit
+            call.text_limit = provider_text_limit(service)
+        except Exception:
+            pass
         batch = getattr(fn, "translate_batch", None)
         if batch is not None:
             call.translate_batch = batch
@@ -284,7 +341,8 @@ class DocumentTranslationDialog(QDialog):
                 (" — " + current) if current else ""))
 
     def _worker(self, translator, sl, tl, mode, ocr=False,
-                ocr_api_key="helloworld", ocr_lang="eng"):
+                ocr_api_key="helloworld", ocr_lang="eng",
+                consent=None):
         try:
             out = DOC.translate_document(
                 self._input, self._output, sl, tl, translator,
@@ -292,7 +350,9 @@ class DocumentTranslationDialog(QDialog):
                 ocr_api_key=ocr_api_key, ocr_lang=ocr_lang,
                 on_progress=lambda d, t, c: self.app._on_ui(
                     lambda: self._progress(d, t, c)),
-                is_cancelled=lambda: self._cancel)
+                is_cancelled=lambda: self._cancel,
+                report=getattr(self, "_report", None),
+                cloud_consent=consent)
             self.app._on_ui(lambda: self._finished(out, None))
         except DOC.DocumentCancelled:
             self.app._on_ui(lambda: self._finished(None, "cancelled"))
@@ -325,10 +385,19 @@ class DocumentTranslationDialog(QDialog):
         self.progress.setValue(100)
         self.pct.setText("100%")
         self.primary.setText("Open")
-        self.status.setText("Completed: %s" % os.path.basename(out))
+        partial = ""
+        try:
+            partial = DOC.partial_summary(
+                getattr(self, "_report", None))
+        except Exception:
+            partial = ""
+        done_msg = "Completed: %s" % os.path.basename(out)
+        if partial:
+            done_msg += " — " + partial
+        self.status.setText(done_msg)
         try:
             self.app.notify("info", "Document translation",
-                            "Completed: %s" % os.path.basename(out),
+                            done_msg,
                             code="document.completed",
                             source="document")
         except Exception:

@@ -7,8 +7,6 @@ HotKeyPopupWindow=593 (0x251: vk=0x51 'Q', mod=2).
 """
 import json
 import os
-import threading
-import time
 
 from qtranslate.platforms import app_data_dir
 
@@ -128,8 +126,9 @@ LANG_DEFAULTS = {"LanguageFrom": 1, "LanguageTo": 57,
 # Defaults scraped from a real Options.json (Contents/Appearance/Advanced).
 DEFAULT_HOTKEY_DOC = (
     "Double Ctrl => Show main window; Ctrl+Q => popup translate; "
-    "Ctrl+Shift+Q => dictionary; Ctrl+E => listen; "
-    "Ctrl+Enter => translate; Ctrl+N => clear")
+    "Ctrl+D => dictionary; Ctrl+Shift+Q => show images; "
+    "Ctrl+E => listen; Ctrl+Enter => translate; "
+    "Ctrl+Shift+X => clear; Ctrl+Shift+S => swap")
 
 # HotKey* names: 17 real entries in Options.json HotKeys section
 # (EnableHotKeys + these 17; verified, no duplicates). Value 0 = unbound.
@@ -632,6 +631,13 @@ def default_config() -> dict:
 
 
 def load(path: str | None = None) -> dict:
+    from qtranslate import atomic_io as _aio
+    _p = DEFAULT_PATH if path is None else path
+    with _aio.locked(_p):
+        return _load_locked(path)
+
+
+def _load_locked(path: str | None = None) -> dict:
     """Read the settings file.
 
     ``path`` defaults to ``DEFAULT_PATH`` **at call time**, not at import
@@ -712,43 +718,34 @@ def save(cfg: dict, path: str | None = None) -> None:
 
     UTF-8 without BOM; a trailing newline keeps the file friendly to
     editors. The caller owns the dict — this never mutates it. As with
-    `load`, the path is resolved at call time.
+    `load`, the path is resolved at call time. Serialized + atomic via
+    atomic_io: concurrent saves cannot interleave into one tmp file.
     """
+    from qtranslate import atomic_io as _aio
     if path is None:
         path = DEFAULT_PATH
     ensure_dir(path)
-    # Write-then-rename: a crash mid-write must not leave a truncated
-    # Options.json (which load() would quarantine as .corrupt, losing
-    # every setting). os.replace is atomic on the same filesystem.
-    # The tmp name is per-process/per-thread: settings are written
-    # through from ~38 places, some off the UI thread, and two savers
-    # sharing one ".tmp" truncate each other's file mid-write.
-    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    # On Windows os.replace raises PermissionError (sharing violation)
-    # while another process holds the destination -- antivirus and the
-    # search indexer routinely open a just-written Options.json for a
-    # few hundred ms. Every write-through caller sits inside a try
-    # that swallows the error, so one transient lock silently lost
-    # the setting the user just changed (the Appearance icon toggle
-    # on Windows CI: click landed, mask stayed 30). Retry briefly;
-    # a lock that outlasts the backoff is a real error and raises.
-    delay = 0.01
-    for attempt in range(8):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 7:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
-            time.sleep(delay)
-            delay *= 2
+    with _aio.locked(path):
+        _aio.atomic_write_text(
+            path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+
+
+def update(mutator, path: str | None = None) -> dict:
+    """Locked load-modify-save: ``mutator(cfg)`` edits in place.
+
+    The whole sequence holds the config lock, so concurrent persist
+    helpers (options page, tray, window state) cannot lose each
+    other's changes the way bare load();save() pairs did.
+    """
+    from qtranslate import atomic_io as _aio
+    explicit = path
+    if path is None:
+        path = DEFAULT_PATH
+    with _aio.locked(path):
+        cfg = _load_locked(explicit) or {}
+        mutator(cfg)
+        save(cfg, path)
+        return cfg
 
 
 def services_order(cfg: dict | None = None) -> list:

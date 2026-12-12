@@ -70,12 +70,12 @@ class AppearancePage(OptionsBase):
     # the close-on-outside-click checkbox below the measured popup
     # controls (.tmp PopupsPanel/AppearancePanel carry the same
     # settings next to the translate popup's).
-    SIZE = (644, 536)
+    SIZE = (644, 564)
     CHROME = dict(OptionsBase.CHROME)
-    CHROME["panel"] = (4, 29, 142, 498)
-    CHROME["shadow_row"] = (3, 527, 144, 1)
-    CHROME["rule"] = (532, 3, 638)
-    CHROME["buttons"] = {k: (x, y + 174, w, sh)
+    CHROME["panel"] = (4, 29, 142, 526)
+    CHROME["shadow_row"] = (3, 555, 144, 1)
+    CHROME["rule"] = (560, 3, 638)
+    CHROME["buttons"] = {k: (x, y + 202, w, sh)
                          for k, (x, y, w, sh)
                          in OptionsBase.CHROME["buttons"].items()}
 
@@ -176,22 +176,24 @@ class AppearancePage(OptionsBase):
                 _QtConn.DirectConnection)
         # The three colour swatches: click opens the colour dialog and
         # stores the int the popup reads (ColorBack/ColorText/ColorFrame).
-        label(self, 159, 312, "Background color:")
-        label(self, 321, 312, "Text color:")
-        label(self, 483, 312, "Frame color:")
+        label(self, 159, 312, "Background:")
+        label(self, 320, 312, "Text:")
+        label(self, 470, 312, "Frame:")
         self._swatches = {}
         for x, w, key, default, rgb in [
-                (379, 86, "ColorBack", 15790320, _bgr(ap.get(
+                (245, 60, "ColorBack", 15790320, _bgr(ap.get(
                     "ColorBack", 15790320))),
-                (549, 78, "ColorText", 0, _bgr(ap.get("ColorText", 0))),
-                (627, 16, "ColorFrame", 8023133, _bgr(ap.get(
+                (365, 60, "ColorText", 0, _bgr(ap.get("ColorText", 0))),
+                (520, 60, "ColorFrame", 8023133, _bgr(ap.get(
                     "ColorFrame", 8023133)))]:
-            # The frame-color swatch runs off the client's right edge
-            # in the native capture; the port draws the 16px that fits
-            # (x 627 + 16 = 643 of the 644px client) so the setting is
-            # actually reachable -- a zero-width rect was never created
-            # at all (audit C2).
+            # Each swatch sits right of its own label, all three
+            # columns inside the client (the native capture ran the
+            # frame swatch off the right edge -- #34).
             r = rect(self, x, 304, w, 18, rgb.name())
+            # Border so a white/near-white swatch is visible at all.
+            r.setStyleSheet(
+                "QFrame{background:%s;border:1px solid #999999;}"
+                % rgb.name())
             from PySide6.QtCore import Qt as _Qt
             r.setCursor(_Qt.PointingHandCursor)
             r.mousePressEvent = (lambda _e, k=key, wdg=r:
@@ -250,12 +252,21 @@ class AppearancePage(OptionsBase):
         if str(scale) not in svals:
             svals.insert(0, str(scale))
         label(self, 158, 472, "UI scale:")
-        c_scale = combo(self, 398, 464, 114, str(scale), values=svals)
+        # Place combo + hint by MEASURED hint width: at a fixed x=518
+        # the hint overflowed the 644px dialog under wider Windows
+        # fonts (geometry right=710) and was clipped. The combo only
+        # ever shows <=3 digits, so it yields width/position first.
+        hint = label(self, 518, 472, "% (after restart)",
+                     color="#777777")
+        hint_w = hint.width()
+        combo_w = 84
+        combo_x = min(398, self.SIZE[0] - 8 - hint_w - 6 - combo_w)
+        c_scale = combo(self, combo_x, 464, combo_w, str(scale),
+                        values=svals)
         c_scale.activated.connect(
             lambda _i: cfg_set("Appearance", "UiScale",
                                int(c_scale.currentText())))
-        label(self, 522, 472, "%  (applies after restart)",
-              color="#777777")
+        hint.move(combo_x + combo_w + 6, hint.y())
 
         # .tmp AppearancePanel fonts_group: the editor font is separate
         # from the UI font (Basics page "Font name"/"Text size"). Empty
@@ -290,7 +301,7 @@ class AppearancePage(OptionsBase):
         c_es.currentTextChanged.connect(
             lambda v: cfg_set("General", "EditorTextSize",
                               int(v) if v.isdigit() and v != "0" else ""))
-        label(self, 522, 524, "pt  (0 = inherit)", color="#777777")
+        label(self, 518, 524, "pt (0 = inherit)", color="#777777")
 
 
 def _imgsearch_set(key, value):

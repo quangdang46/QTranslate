@@ -6,7 +6,7 @@ Ctrl+E => Lyssna på markerad text
 
 Huvudfönstrets snabbtangenter:
 Ctrl+Retur => Översätt text
-Ctrl+N => Ta bort aktuell översättning
+Ctrl+Shift+X => Ta bort aktuell översättning
 Ctrl+D => Visa ordbok
 Ctrl+Alt+1..9 => Visa ordbok med vald 1..9:e översättningstjänst
 Ctrl+H => Visa översättningshistorik

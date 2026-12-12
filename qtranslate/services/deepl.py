@@ -5,7 +5,7 @@ serviceHeader/Host/Link, getSourceLanguage and detect
 (LMT_split_into_sentences) still follow the legacy JS. The legacy
 LMT_handle_jobs translate endpoint now answers with an "update DeepL"
 wall, so translate() follows plugins/deepl-services instead: official
-api.deepl.com/v2 first when General.DeeplApiKey is set, then the
+api.deepl.com/v2 first when a DeepL API key is configured, then the
 oneshot-free.www.deepl.com/v1/translate free web endpoint.
 """
 from __future__ import annotations
@@ -294,12 +294,16 @@ def _web_translate(text: str, sl: str, tl: str) -> str:
 
 
 def _deepl_api_key() -> str:
-    """General.DeeplApiKey -- the deepl-services plugin's apiKey
-    secret; blank means the free web endpoint only."""
+    """The deepl-services plugin's apiKey secret (secrets.json
+    ``deepl.apiKey``; legacy ``General.DeeplApiKey`` in Options.json
+    is migrated there by config.load and read only as a fallback);
+    blank means the free web endpoint only."""
     try:
         from qtranslate import config as _C
-        return str((_C.load() or {}).get("General", {})
-                   .get("DeeplApiKey", "") or "")
+        from qtranslate import secrets as _S
+        legacy = str((_C.load() or {}).get("General", {})
+                     .get("DeeplApiKey", "") or "")
+        return _S.stored_or_legacy(_S.DEEPL_API_KEY, legacy)
     except Exception:
         return ""
 
@@ -357,7 +361,7 @@ def translate(text: str, sl=1, tl=17) -> str:
     sl/tl are language indices (1 = auto), like the native which calls
     codeFromLanguage() on them. Plain codes are accepted too.
 
-    plugins/deepl-services: a configured General.DeeplApiKey switches
+    plugins/deepl-services: a configured DeepL API key switches
     to the official API first; any failure (including auth rejection)
     falls back to the free web endpoint below.
     """

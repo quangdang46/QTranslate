@@ -63,10 +63,10 @@ def save_history_items(items, limit=HISTORY_LIMIT):
         kept = [list(x)[:6] for x in list(items or [])[-limit:]]
         # Write-then-rename like config.save: a crash mid-write must not
         # leave a truncated History.json behind.
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            _json.dump(kept, fh, ensure_ascii=False)
-        _os.replace(tmp, path)
+        from qtranslate import atomic_io as _aio
+        with _aio.locked(path):
+            _aio.atomic_write_text(
+                path, _json.dumps(kept, ensure_ascii=False))
         return True
     except Exception:                       # noqa: BLE001 -- read-only disk
         return False

@@ -57,7 +57,8 @@ def _fake_open(req):
 _orig = common.http_open
 common.http_open = _fake_open
 try:
-    out = ocr.ocr_text(b"\x89PNG-fake", api_key="mykey", lang="eng")
+    out = ocr.ocr_text(b"\x89PNG-fake", api_key="mykey", lang="eng",
+                   cloud_consent=True)  # #36 opt-in
 finally:
     common.http_open = _orig
 

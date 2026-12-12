@@ -69,14 +69,14 @@ t("requested is the 3rd field",
 # Asserted here so a future insertion is caught rather than shipped.
 _expected_tail = [x for x in _names[6:]
                   if x not in ("phonetics", "source_language",
-                               "translation_language")]
+                               "translation_language", "truncated")]
 t("no unexpected field sits inside the first six",
    not _expected_tail, repr(_names))
 if len(_names) > 6:
     t("any added field comes after the original six",
        _names[6:] == [x for x in _names[6:]
                       if x in ("phonetics", "source_language",
-                               "translation_language")], repr(_names))
+                               "translation_language", "truncated")], repr(_names))
 
 # --- keyword construction is unaffected by the order ---
 r2 = R.Result(provider_used="p", text="t", requested="q", attempts=2,

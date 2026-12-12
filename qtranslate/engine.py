@@ -84,6 +84,19 @@ def _detect_source(text):
     return "auto", _REL.detect_failure()
 
 
+def _back_target(registry, provider, src):
+    """Back-translation destination: the original source language.
+
+    Concrete sources pass through. For an auto source the language is
+    unknown to the request, so -- as before, when the request carried
+    the requested provider's private auto code -- the ANSWERING
+    provider's own auto code is sent, not another provider's spelling.
+    """
+    if src != "auto":
+        return src
+    return registry.auto_detect_code(provider) or "auto"
+
+
 def _run_workflows(text, src, target):
     """Let an extension's workflow step act on a finished translation.
 
@@ -176,17 +189,16 @@ def translate(service, text, target, src="auto", auto_detect=False,
                     _REL.log_failure(_det_fail)
                 req = req.with_src(_lang)
                 src = req.src
-            else:
-                # The service resolves the auto source itself. Native sends
-                # each service its OWN slot-1 code (`codeFromLanguage(1)`):
-                # Microsoft "auto-detect", youdao "AUTO", Promt "au" -- not a
-                # literal "auto". The request keeps the canonical "auto"
-                # (that is what the UI shows); the provider's own spelling
-                # is applied at the adapter boundary.
-                _own = _RG.auto_detect_code(service)
-                if _own:
-                    req = req.with_src(_own)
-                    src = req.src
+            # else: the service resolves the auto source itself. Native
+            # sends each service its OWN slot-1 code
+            # (`codeFromLanguage(1)`): Microsoft "auto-detect", youdao
+            # "AUTO", Promt "au" -- not a literal "auto". That spelling
+            # is per-provider, so it must NOT be baked into the request
+            # here: fallback would hand the requested provider's
+            # private code to every other provider. The request keeps
+            # canonical "auto" and registry.normalize_source re-shapes
+            # it per attempt at the adapter boundary (build_router's
+            # wrappers; the no-router path below shapes explicitly).
         elif req.auto_detect:
             _lang, _det_fail = _detect_source(text)
             if _det_fail is not None:
@@ -210,8 +222,11 @@ def translate(service, text, target, src="auto", auto_detect=False,
                         "Advanced", {}).get("RemoveLineBreaks", False)))[0]
             except Exception:
                 text = text[:5000]
-            out = call_with_sink(TRANSLATORS.get(service, _t_google),
-                                 text[:5000], src, target, _sink)
+            out = call_with_sink(
+                TRANSLATORS.get(service, _t_google), text[:5000],
+                # No router -> no per-attempt wrapper: shape the auto
+                # source for this one provider explicitly.
+                _RG.normalize_source(service, src, text), target, _sink)
             if not out:
                 # Fail CLOSED (parity audit §2.2/§5 P0-1): the old code
                 # filled provider_used with the REQUESTED service here,
@@ -234,7 +249,7 @@ def translate(service, text, target, src="auto", auto_detect=False,
             if req.back_translate:
                 try:
                     back = TRANSLATORS.get(service, _t_google)(
-                        out[:5000], target, src)
+                        out[:5000], target, _back_target(_RG, service, src))
                     if back:
                         out += f"\n\n--- back-translation ---\n{back}"
                 except Exception as exc:
@@ -272,13 +287,15 @@ def translate(service, text, target, src="auto", auto_detect=False,
                           service or "",
                           failures=tuple(res.failures) + tuple(extra),
                           attempts=res.attempts,
-                          note=res.note or "no data returned (timeout)")
+                          note=res.note or "no data returned (timeout)",
+                          truncated=getattr(res, "truncated", False))
         note = res.note
         if req.back_translate and not out.startswith("No data"):
             try:
                 # Back-translate through the provider that ACTUALLY answered.
                 _bfn = TRANSLATORS.get(res.provider_used, _t_google)
-                back = _bfn(out[:5000], target, src)
+                back = _bfn(out[:5000], target,
+                            _back_target(_RG, res.provider_used, src))
                 if back:
                     out += f"\n\n--- back-translation ---\n{back}"
             except Exception as exc:
@@ -297,7 +314,8 @@ def translate(service, text, target, src="auto", auto_detect=False,
         return Result(res.provider_used, out, res.requested,
                       tuple(res.failures) + tuple(extra),
                       res.attempts, note,
-                      phonetics=res.phonetics)
+                      phonetics=res.phonetics,
+                      truncated=getattr(res, "truncated", False))
     except Exception as exc:
         # Fail CLOSED (parity audit §2.2/§5 P0-1): any unexpected
         # exception used to report success -- provider_used was filled

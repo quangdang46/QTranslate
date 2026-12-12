@@ -25,14 +25,15 @@ def ck(name, cond, detail=""):
         fail.append("%s -- %s" % (name, detail))
 
 
-# --- the eight fields, in the settled order ----------------------------------
+# --- the nine fields, in the settled order (#36 appended truncated) ----------------------------------
 # provider_used/text non-defaulted; the rest (including the Phase 5 additions)
 # keyword-defaulted. Appending keeps reliability.py:704/:708's six-positional
 # calls byte-identical; any insertion before the end mis-binds them.
 _names = [f.name for f in dataclasses.fields(C.Result)]
-ck("field order is the settled eight",
+ck("field order is the settled nine (truncated appended last)",
    _names == ["provider_used", "text", "requested", "failures",
-              "attempts", "note", "phonetics", "source_language"],
+              "attempts", "note", "phonetics", "source_language",
+              "truncated"],
    repr(_names))
 ck("exactly provider_used/text are non-defaulted",
    [f.name for f in dataclasses.fields(C.Result)

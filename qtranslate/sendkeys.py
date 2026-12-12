@@ -101,25 +101,47 @@ def send(combo, backend=None):
 
 def write_text(text, backend=None, limit=2000):
     """Retype text (the `TaskConvertTextLayout` retype engine consumer);
-    True when delivered."""
-    text = (text or "")[:limit]
+    True when delivered.
+
+    ``limit`` is the per-call chunk size, NOT a truncation cap: longer
+    text is typed in sequential chunks. The old ``text[:limit]``
+    silently dropped everything past 2000 chars over the user's
+    selection.
+    """
+    text = text or ""
+    if not text:
+        kb = _backend_module(backend)
+        if kb is not None:
+            try:
+                kb.write("")
+            except Exception:
+                return False
+        return True
+    limit = max(1, int(limit or 2000))
+    chunks = [text[i:i + limit] for i in range(0, len(text), limit)]
     kb = _backend_module(backend)
-    if kb is not None:
+    for chunk in chunks:
+        if kb is not None:
+            try:
+                kb.write(chunk)
+                continue
+            except Exception:
+                return False
         try:
-            kb.write(text)
-            return True
+            import sys
+            if sys.platform == "darwin":
+                from qtranslate import macos_input
+                if not macos_input.type_text(chunk):
+                    return False
+                continue
+            if sys.platform.startswith("linux"):
+                from qtranslate import linux_x11
+                if linux_x11.type_text(chunk):
+                    continue
+                if not _xdotool_type(chunk):
+                    return False
+                continue
         except Exception:
             return False
-    try:
-        import sys
-        if sys.platform == "darwin":
-            from qtranslate import macos_input
-            return macos_input.type_text(text)
-        if sys.platform.startswith("linux"):
-            from qtranslate import linux_x11
-            if linux_x11.type_text(text):
-                return True
-            return _xdotool_type(text)
-    except Exception:
-        pass
-    return False
+        return False
+    return True

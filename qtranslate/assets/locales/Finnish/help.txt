@@ -1,12 +1,12 @@
 ﻿Järjestelmälaajuiset pikanäppäimet (oletusarvot):
 Tupla Ctrl => Näytä pääikkuna (ja valitun tekstin käännös, jos sellainen ​​on)
 Ctrl+Q => Käännä valittu teksti ja näytä se ponnahdusikkunassa
-Ctrl+Shift+Q => Näytä sanakirja
+Ctrl+D => Näytä sanakirja
 Ctrl+E => Kuuntele valittua tekstiä
 
 Pikanäppäimet pääikkunassa:
 Ctrl+Enter => Käännä teksti
-Ctrl+N => Tyhjennä nykyinen käännös
+Ctrl+Shift+X => Tyhjennä nykyinen käännös
 Ctrl+D => Näytä sanasto
 Ctrl+Alt+1..9 => Näytä sanasto valitussa 1..9. - käännöspalvelussa
 Ctrl+H => Käännöshistoria

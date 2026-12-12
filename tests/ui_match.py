@@ -97,19 +97,21 @@ try:
     # "service" property the strip stamps on them and order by x.
     _labels = [lbl for lbl in _win.findChildren(QtWidgets.QLabel)
                if lbl.property("service")]
-    _labels.sort(key=lambda lbl: lbl.x())
+    _labels.sort(key=lambda lbl: (lbl.y(), lbl.x()))
     _shown_svcs = [lbl.property("service") for lbl in _labels]
     _shown = [lbl.text() for lbl in _labels]
     # The exact rendering of the truncation (DeepL vs De...) depends on
     # the font metrics of the platform that measures it -- the offscreen
     # Qt build cannot have the real Tahoma -- so the pin is the RELATION:
     # one label per ordered service, in the strip's order, each either
-    # the full display name or native's two-letters-and-ellipsis cut.
+    # the full display name or an elided prefix of it (#34: the strip
+    # wraps to two rows past nine services and elides gracefully).
     _fulls = [_app.service_display(n) for n in _app.ordered_services()]
     check("strip-labels",
           _shown_svcs == _app.ordered_services()
           and len(_shown) == len(_fulls)
-          and all(s == f or s == f[:2] + "..."
+          and all(s == f or (s.endswith("…")
+                             and f.startswith(s[:-1].rstrip()))
                   for s, f in zip(_shown, _fulls)),
           "%s vs %s" % (_shown, _fulls))
     check("strip-order-live",

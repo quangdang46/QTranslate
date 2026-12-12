@@ -1,12 +1,12 @@
 ﻿Atalhos globais (valores padrão):
 Duplo Ctrl => Exibir a janela principal (com a tradução do texto selecionado, se houver)
 Ctrl+Q => Traduzir o texto selecionado e mostrá-lo na janela pop-up
-Ctrl+Shift+Q => Exibir a janela dicionário
+Ctrl+D => Exibir a janela dicionário
 Ctrl+E => Ouvir o texto selecionado
 
 Atalhos da janela principal:
 Ctrl+Enter => Traduzir o texto
-Ctrl+N => Limpar a tradução atual
+Ctrl+Shift+X => Limpar a tradução atual
 Ctrl+H => Exibir o histórico de tradução
 Ctrl+K => Exibir o teclado virtual
 Ctrl+Tab/Ctrl+Shift+Tab/Ctrl+1..9 => Alternar para a próxima/anterior/1..9º serviço de tradução

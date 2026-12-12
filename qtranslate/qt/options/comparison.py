@@ -77,7 +77,7 @@ class ComparisonPage(OptionsBase):
             "translation; answers show in the Compare pane.")
         hint.setStyleSheet("QLabel{color:%s;}" % DIM)
         hint.setWordWrap(True)
-        put(self, hint, 155, 310, 481, 22)
+        put(self, hint, 155, 306, 481, 36)
 
 
 def _toggle(shell, svc, on):

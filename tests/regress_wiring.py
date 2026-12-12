@@ -103,7 +103,9 @@ orphans = sorted(m for m in mods
 # do_translate now routes through ProviderRouter), so these four are the
 # complete orphan set. If reliability reappears here, the wiring regressed.
 ENTRY_POINTS = {"win32app", "screens"}
-KNOWN_DEAD = {"speech_input"}
+# speech_input left this set in issue #36: qt/app.py's hotkey_speech_input
+# now imports it (worker-thread recognition with timeout/cancel).
+KNOWN_DEAD = set()
 # Slice 1–5 (2026-10-15) added Core/Extension modules that are published
 # libraries not yet imported by app.py (the UI is frozen): the provider
 # contract, the extension manager, the SDK surface, platform interfaces,

@@ -40,6 +40,47 @@ def path_for(options_path):
 # (core/settings/data/NetworkConfig.kt: ``proxyPasswordKey``).
 PROXY_PASSWORD_KEY = "network.proxy.password"
 
+# Provider API keys (issue #36): these used to sit in plaintext in
+# Options.json (``Advanced.OcrApiKey``, ``General.*ApiKey``), where any
+# config export/screenshot/extension ``get_config`` could leak them.
+# They now live here, 0600, under dotted names like ``ai.apiKey``.
+OCR_API_KEY = "ocr.apiKey"
+GOOGLE_VISION_API_KEY = "google.visionApiKey"
+GOOGLE_TRANSLATE_API_KEY = "google.translateApiKey"
+DEEPL_API_KEY = "deepl.apiKey"
+LIBRETRANSLATE_API_KEY = "libretranslate.apiKey"
+
+# (Options.json section, config key, secret-store key) for every
+# provider key migrated out of Options.json. ``Ocr.OcrApiKey`` is the
+# duplicate OCR slot in the defaults; it is migrated FIRST so the
+# canonical ``Advanced.OcrApiKey`` (the one the Options UI edits) wins
+# when both carry a value.
+PROVIDER_KEYS = (
+    ("Ocr", "OcrApiKey", OCR_API_KEY),
+    ("Advanced", "OcrApiKey", OCR_API_KEY),
+    ("General", "GoogleVisionApiKey", GOOGLE_VISION_API_KEY),
+    ("General", "GoogleTranslateApiKey", GOOGLE_TRANSLATE_API_KEY),
+    ("General", "DeeplApiKey", DEEPL_API_KEY),
+    ("General", "LibreTranslateApiKey", LIBRETRANSLATE_API_KEY),
+)
+
+
+def stored_or_legacy(secret_key, legacy=""):
+    """A provider key: the secrets store first, legacy config second.
+
+    ``config.load()`` migrates plaintext keys into the store (and
+    blanks them in Options.json), so the store is authoritative. The
+    legacy value is the fallback for a config dict that never went
+    through that migration (explicit-path loads, a failed migration
+    write, hand-built dicts in tests/tools).
+    """
+    try:
+        from qtranslate import config as _C
+        value = get(secret_key, "", path=path_for(_C.DEFAULT_PATH))
+    except Exception:
+        value = ""
+    return str(value or legacy or "")
+
 
 def _chmod_private(path):
     """Best-effort owner-only permissions.
@@ -84,11 +125,8 @@ def _save(data, path=None):
     """Atomically write the secret map, owner-only where supported."""
     if path is None:
         path = DEFAULT_PATH
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh)
-    _chmod_private(tmp)
-    os.replace(tmp, path)
+    from qtranslate import atomic_io as _aio
+    _aio.atomic_write_text(path, json.dumps(data), mode=0o600)
     _chmod_private(path)
 
 
@@ -108,9 +146,12 @@ def set(key, value, path=None):
         raise ValueError("secret key must be a non-empty string")
     if not isinstance(value, str):
         raise TypeError("secret value must be a string")
-    data = _load(path)
-    data[key] = value
-    _save(data, path)
+    from qtranslate import atomic_io as _aio
+    real = DEFAULT_PATH if path is None else path
+    with _aio.locked(real):
+        data = _load(real)
+        data[key] = value
+        _save(data, real)
     return value
 
 
@@ -118,10 +159,13 @@ def delete(key, path=None):
     """Remove one secret; no-op when absent."""
     if not isinstance(key, str) or not key:
         raise ValueError("secret key must be a non-empty string")
-    data = _load(path)
-    if key in data:
-        del data[key]
-        _save(data, path)
+    from qtranslate import atomic_io as _aio
+    real = DEFAULT_PATH if path is None else path
+    with _aio.locked(real):
+        data = _load(real)
+        if key in data:
+            del data[key]
+            _save(data, real)
 
 
 def migrate_options(cfg, path=None):
@@ -130,10 +174,14 @@ def migrate_options(cfg, path=None):
     ``Proxy.Password`` lands under upstream's own secret key,
     ``network.proxy.password``; ``General.AiApiKey`` (the AI plugin's
     default-profile key, upstream secret key ``apiKey``) lands under
-    ``ai.apiKey``. Returns True when the dict was changed (the caller
-    should persist it so the plaintext leaves the file). An absent or
-    empty value changes nothing for that key -- empty strings carry no
-    secret.
+    ``ai.apiKey``; every provider key in ``PROVIDER_KEYS`` (OCR,
+    Google Vision/Translate, DeepL, LibreTranslate) lands under its
+    dotted secret key and its Options.json slot is blanked to ``""``
+    (the config defaults stay empty strings, so the shape is stable
+    and a later load does not churn). Returns True when the dict was
+    changed (the caller should persist it so the plaintext leaves the
+    file). An absent or empty value changes nothing for that key --
+    empty strings carry no secret.
     """
     try:
         changed = False
@@ -157,6 +205,15 @@ def migrate_options(cfg, path=None):
                 set("ai.apiKey", str(key), path=path)
             del gen["AiApiKey"]
             changed = True
+        # Provider API keys: store BEFORE blanking, same discipline as
+        # above -- a failed secrets write leaves the plaintext in place
+        # for the next load to retry, never silently lost.
+        for section, config_key, secret_key in PROVIDER_KEYS:
+            sec = (cfg or {}).get(section)
+            if isinstance(sec, dict) and sec.get(config_key):
+                set(secret_key, str(sec[config_key]), path=path)
+                sec[config_key] = ""
+                changed = True
         return changed
     except Exception:
         return False

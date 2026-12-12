@@ -249,15 +249,18 @@ try:
     # --- B13: the OCR grab is deferred past the overlay hide ----------
     from qtranslate.qt.ocr_pick import RegionPicker
     from PySide6.QtCore import QEventLoop, QTimer
-    calls = []
+    # NB: not ``calls`` -- B2's instant-translate stub closes over that
+    # name, and its debounce timer can fire during B13's event loop.
+    grab_calls = []
     p2 = RegionPicker(lambda r: None,
-                      actions={"Translate": lambda r: calls.append(r)})
+                      actions={"Translate":
+                               lambda r: grab_calls.append(r)})
     p2.show()
     app.qapp.processEvents()
     p2._run_action("Translate", __import__("PySide6.QtCore",
                                            fromlist=["QRect"]).QRect(0, 0, 50, 50))
     ck("B13 the action does NOT grab synchronously after hide()",
-       calls == [], repr(calls))
+       grab_calls == [], repr(grab_calls))
     # Poll for the deferred action instead of sleeping a fixed 400 ms:
     # the product delay is 200 ms (_GRAB_DELAY_MS), but on a loaded
     # offscreen CI runner the timer can fire well past any fixed
@@ -269,7 +272,7 @@ try:
     _loop = QEventLoop()
     _poll = QTimer()
     _poll.setInterval(10)
-    _poll.timeout.connect(lambda: _loop.quit() if calls else None)
+    _poll.timeout.connect(lambda: _loop.quit() if grab_calls else None)
     _deadline = QTimer()
     _deadline.setSingleShot(True)
     _deadline.timeout.connect(_loop.quit)
@@ -283,8 +286,8 @@ try:
         print("B13 note: deferred action took %.2fs (> old fixed "
               "400 ms budget); poll absorbed the CI delay" % _waited)
     ck("B13 the action runs after the hide/repaint delay",
-       len(calls) == 1,
-       "calls=%r waited=%.2fs" % (calls, _waited))
+       len(grab_calls) == 1,
+       "grab_calls=%r waited=%.2fs" % (grab_calls, _waited))
     p2.close()
     p2.deleteLater()
     app.qapp.processEvents()

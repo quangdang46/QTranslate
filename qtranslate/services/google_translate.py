@@ -724,28 +724,35 @@ HEDGE_BUDGET = _GoogleHedgeBudget()
 
 
 def _google_api_key() -> str:
-    """General.GoogleTranslateApiKey -- the plugins/google-services
-    ``translateApiKey`` secret (optional Cloud Translation quota)."""
+    """The plugins/google-services ``translateApiKey`` secret
+    (secrets.json ``google.translateApiKey``; legacy
+    ``General.GoogleTranslateApiKey`` is migrated there by
+    config.load and read only as a fallback). Optional Cloud
+    Translation quota."""
     try:
         from qtranslate import config as _C
-        return str((_C.load() or {}).get("General", {})
-                   .get("GoogleTranslateApiKey", "") or "")
+        from qtranslate import secrets as _S
+        legacy = str((_C.load() or {}).get("General", {})
+                     .get("GoogleTranslateApiKey", "") or "")
+        return _S.stored_or_legacy(_S.GOOGLE_TRANSLATE_API_KEY, legacy)
     except Exception:
         return ""
 
 
 def _official_translate(text: str, sl: str, tl: str, api_key: str) -> str:
     """GoogleTranslatorService.translateWithOfficialAPI:
-    POST translation.googleapis.com/language/translate/v2?key=...
+    POST translation.googleapis.com/language/translate/v2 with the
+    key in the ``x-goog-api-key`` header -- never the ``?key=``
+    query, which leaks into logs/proxies/crash reports.
     ``source`` is omitted for auto (the API rejects "auto")."""
     body = {"q": text, "target": tl, "format": "text"}
     if sl and sl != "auto":
         body["source"] = sl
     req = urllib.request.Request(
-        "https://translation.googleapis.com/language/translate/v2?key="
-        + urllib.parse.quote(api_key),
+        "https://translation.googleapis.com/language/translate/v2",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json; charset=utf-8"})
+        headers={"Content-Type": "application/json; charset=utf-8",
+                 "x-goog-api-key": api_key})
     with common.http_open(req) as r:
         obj = json.loads(r.read().decode("utf-8"))
     translations = ((obj.get("data") or {}).get("translations")) or []

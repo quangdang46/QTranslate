@@ -1,12 +1,12 @@
 ﻿Raccourcis clavier généraux (valeurs par défaut):
 Double Ctrl => Affiche la fenêtre principale (avec la traduction du texte sélectionné, le cas échéant)
 Ctrl+Q => Traduit le texte sélectionné et l'affiche dans la fenêtre contextuelle
-Ctrl+Shift+Q => Affiche la fenêtre du dictionnaire
+Ctrl+D => Affiche la fenêtre du dictionnaire
 Ctrl+E => Lit le texte sélectionné
 
 Raccourcis clavier de la fenêtre principale:
 Ctrl+Enter => Traduit
-Ctrl+N => Efface la traduction actuelle
+Ctrl+Shift+X => Efface la traduction actuelle
 Ctrl+D => Affiche le dictionnaire
 Ctrl+Alt+1..9 => Affiche le dictionnaire avec le service de traduction sélectionné (de 1..9)
 Ctrl+H => Affiche l'historique des traductions

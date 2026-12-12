@@ -123,6 +123,20 @@ def _live_lists():
         return list(DEFAULT_DISABLED), [], True
 
 
+def foreground_identity():
+    """(window class, exe) of the foreground app, ("", "") unknown.
+
+    Replace-selection captures this BEFORE the async translation and
+    revalidates before typing: if the user switched apps meanwhile,
+    typing would land in the wrong document.
+    """
+    try:
+        cls, exe = _fg_class_and_exe()
+        return (cls or "", exe or "")
+    except Exception:
+        return ("", "")
+
+
 def foreground_excluded(disabled: list | None = None) -> bool:
     cls, exe = _fg_class_and_exe()
     if not cls and not exe:

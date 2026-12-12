@@ -81,10 +81,13 @@ try:
     _sb = getattr(win, "statusbar", None)
     _sb_h = win._sb_extra if (_sb is not None
                             and _sb.isVisibleTo(win)) else 0
+    # + one strip row when >9 services wrap the strip (#34).
+    _strip_h = int(getattr(win, "_strip_extra", 0))
     ck("the main window keeps the measured client size",
        (win.width(), win.height())
-       == (win.SIZE[0], win.SIZE[1] + _sb_h),
-       "%dx%d vs %s+%d" % (win.width(), win.height(), win.SIZE, _sb_h))
+       == (win.SIZE[0], win.SIZE[1] + _sb_h + _strip_h),
+       "%dx%d vs %s+%d+%d" % (win.width(), win.height(), win.SIZE,
+                              _sb_h, _strip_h))
     ck("the main window's origin is the native's",
        win.ORIGIN == (1, 31), str(win.ORIGIN))
 
@@ -215,9 +218,9 @@ try:
     # for close-action, API keys, rules/pins, presets; Appearance grew
     # for the image-search + outside-click rows.
     ck("grown pages keep their own sizes",
-       opt.AppearancePage.SIZE == (644, 536)
+       opt.AppearancePage.SIZE == (644, 564)
        and opt.LanguagesPage.SIZE == (644, 512)
-       and opt.ServicesPage.SIZE == (644, 486),
+       and opt.ServicesPage.SIZE == (644, 514),
        "%s %s %s" % (opt.AppearancePage.SIZE,
                      opt.LanguagesPage.SIZE,
                      opt.ServicesPage.SIZE))

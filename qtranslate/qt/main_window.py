@@ -252,6 +252,10 @@ class MainWindow(Base):
         # drawn around it.
         pass  # stylesheet: refresh_theme() below
         put(self, self.src, 7, 61, 504, 150)
+        # Reserve a bottom gutter for the mic/headphone icons: text
+        # wraps/scrolls above them instead of running underneath, and
+        # the last visible line is never half-clipped by the frame.
+        self.src.setViewportMargins(0, 0, 0, 22)
         self.src.document().setDefaultFont(QFont(pane_family, pane_pts))
         self.src.document().setDocumentMargin(0)
         self.src.setPlainText(default_source_text())
@@ -292,6 +296,7 @@ class MainWindow(Base):
         self.out.setAcceptRichText(False)
         self.out.setFrameShape(QTextEdit.NoFrame)
         self.out.setReadOnly(True)
+        self.out.setViewportMargins(0, 0, 0, 22)
         self.out.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         pass  # stylesheet: refresh_theme() below
         self.out.document().setDefaultFont(QFont(pane_family, pane_pts))
@@ -436,6 +441,15 @@ class MainWindow(Base):
         # shows; the widgets are siblings of the button, not children.
         self._strip_cells = []
         names = app.ordered_services()
+        # #34: with more than the native nine services, one row of
+        # cells is too narrow for any label ("…" everywhere). The
+        # strip wraps to two rows and the window grows by one row.
+        self._strip_extra = 22 if len(names) > 9 else 0
+        if self._strip_extra:
+            self.setMinimumSize(self.SIZE[0],
+                                self.SIZE[1] + self._strip_extra)
+            self.resize(self.width(),
+                        self.height() + self._strip_extra)
         for i, name in enumerate(names):
             self.tabs.append(self._strip_button(i, name, len(names)))
         # The highlight follows the RESTORED service, not "first button"
@@ -642,7 +656,8 @@ class MainWindow(Base):
         sb_h = (int(getattr(self, "_sb_extra", 0))
                 if sb is not None and not sb.isHidden() else 0)
         dx = max(0, self.width() - self.SIZE[0])
-        dy = max(0, self.height() - sb_h - self.SIZE[1])
+        dy = max(0, self.height() - sb_h - self.SIZE[1]
+                 - int(getattr(self, "_strip_extra", 0)))
         dy_src, dy_res = dy // 2, dy - dy // 2
         strip_ids = set()
         for b, ico, lab, _has in getattr(self, "_strip_cells", ()) or ():
@@ -697,13 +712,17 @@ class MainWindow(Base):
         total = len(cells)
         if total:
             avail = self.width() - 6
-            slot = avail // total
+            rows = 2 if int(getattr(self, "_strip_extra", 0)) else 1
+            cols = (total + rows - 1) // rows
+            slot = avail // cols
             strip_y = 366 + dy
             for i, (b, ico, lab, _has) in enumerate(cells):
-                bx = 3 + slot * i
-                bw = avail - slot * i if i == total - 1 else slot
-                b.setGeometry(bx, strip_y, bw, 22)
-                ico.move(bx + 2, strip_y + 3)
+                col, row = i % cols, i // cols
+                bx = 3 + slot * col
+                by = strip_y + 22 * row
+                bw = avail - slot * col if col == cols - 1 else slot
+                b.setGeometry(bx, by, bw, 22)
+                ico.move(bx + 2, by + 3)
                 # Re-cut the label for the CURRENT cell width: the
                 # design-width truncation ("Ba...") stayed frozen
                 # when the window grew.
@@ -711,8 +730,8 @@ class MainWindow(Base):
                 lab.setText(self._strip_label(name, bw))
                 lab.setMinimumWidth(0)
                 lab.setMaximumWidth(16777215)
-                lab.setGeometry(bx + 26, strip_y + 3,
-                                max(10, bw - 30), 16)
+                lab.setGeometry(bx + 20, by + 3,
+                                max(12, bw - 24), 16)
         self._place_statusbar()
 
     def apply_pane_visibility(self):
@@ -1157,9 +1176,14 @@ class MainWindow(Base):
         b.setProperty("service", name)
         b.clicked.connect(lambda _c=False, n=name: self.app.switch_service(n))
         icon_name = STRIP_ICONS.get(name, name)
-        ico = icon(self, x + 3, 400, "service_icons", icon_name)
-        lab = label(self, x + 27, 408, self._strip_label(name, w))
-        lab.setFixedWidth(w - 30)
+        ico = icon(self, x + 2, 400, "service_icons", icon_name)
+        lab = label(self, x + 21, 408, self._strip_label(name, w))
+        lab.setFixedWidth(max(12, w - 24))
+        from qtranslate import config as _cfg
+        _sid = {v: k for k, v in _cfg.SERVICE_NAMES.items()}.get(name)
+        _full = _cfg.SERVICE_DISPLAY.get(_sid) or name
+        b.setToolTip(_full)
+        lab.setToolTip(_full)
         lab.setProperty("service", name)
         lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._strip_cells.append(
@@ -1168,15 +1192,21 @@ class MainWindow(Base):
         return b
 
     def _strip_label(self, name, width):
-        """Native cuts a service name that does not fit its button down
-        to two characters and an ellipsis."""
+        """Elide a service name to the cell's text area (#34: the old
+        two-chars-plus-ellipsis cut left every cell unreadable --
+        "Go...", "Mi...", "Pr..."). The full name rides the tooltip."""
         from qtranslate import config
         sid = {v: k for k, v in config.SERVICE_NAMES.items()}.get(name)
         full = config.SERVICE_DISPLAY.get(sid) \
             or config.EXTRA_SERVICE_DISPLAY.get(name) or name
-        if self.fontMetrics().horizontalAdvance(full) <= width - 31:
-            return full
-        return full[:2] + "..."
+        avail = max(12, width - 28)
+        # Measure with the strip's own 11px UI font: the window's
+        # default fontMetrics (pre-stylesheet) elided everything to
+        # a bare "...".
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        from PySide6.QtGui import QFontMetrics
+        return QFontMetrics(f).elidedText(full, Qt.ElideRight, avail)
 
     def _build_nav_menu(self):
         """Construct the nav menu WITHOUT exec'ing it (tests inspect

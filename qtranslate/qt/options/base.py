@@ -160,6 +160,11 @@ class OptionsBase(Base):
         self._search_results = QListWidget(self)
         self._search_results.setStyleSheet(
             "QListWidget{border:none;background:transparent;}")
+        from PySide6.QtCore import Qt as _Qt
+        self._search_results.setHorizontalScrollBarPolicy(
+            _Qt.ScrollBarAsNeeded)
+        self._search_results.setTextElideMode(_Qt.ElideNone)
+        self._search_results.setWordWrap(True)
         put(self, self._search_results, rx, self._rows_y, rw,
             (py + ph) - self._rows_y)
         self._search_results.itemClicked.connect(
@@ -494,7 +499,11 @@ class OptionsBase(Base):
         self._search_empty.hide()
         self._search_results.clear()
         for h in hits:
-            it = QListWidgetItem(h["label"])
+            # #34: identically-labelled rows were indistinguishable and
+            # long labels truncated at the sidebar edge -- name the
+            # page in the item and let the list scroll horizontally
+            # instead of cutting text off.
+            it = QListWidgetItem("%s — %s" % (h["label"], h["page"]))
             it.setData(Qt.UserRole, h)
             # The path line tells identically-labelled rows apart,
             # upstream's "page › section" subtitle.
