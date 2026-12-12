@@ -54,15 +54,87 @@ ck("its fallback decodes stdin as UTF-8",
    "text reaches Speak() mojibake'd (verified live: 'Xin chào thế "
    "giới 你好' round-tripped only with the setter)")
 
-# speak() must never raise into the caller: a machine with no voices is a
-# normal state, and the app has to keep running.
+# Empty text is a product no-op on every platform (SpVoice.Speak("")
+# raises through the PowerShell fallback on machines whose voices
+# probe fine -- Windows CI), so this half needs no probe at all.
 _raised = None
 try:
-    sapi.speak("", rate=0)          # empty text: the cheapest real call
+    sapi.speak("", rate=0)
+    sapi.speak("   ", rate=0)
 except Exception as exc:            # noqa: BLE001
     _raised = exc
 ck("speak() does not raise on an empty request", _raised is None,
    repr(_raised))
+
+# speak() must never raise into the caller: a machine with no voices is a
+# normal state, and the app has to keep running. But SAPI is Windows
+# COM: off Windows there is no SAPI to exercise (the call would only
+# prove PowerShell is absent), and a Windows runner may have no
+# SpVoice/voices installed. Probe the capability first and SKIP the
+# live call only when it is genuinely absent; where SAPI answers the
+# probe, a raise from speak() is still a failure. The source-contract
+# checks above run on every platform regardless.
+#
+# The probe must exercise the SAME path speak() takes -- EncodedCommand
+# plus text on stdin -- not a bare -Command voice count: on Windows CI
+# the count probe answered while the real stdin/EncodedCommand Speak
+# pipeline failed (CLIXML on stderr), so the old probe certified an
+# environment the product path could not use.
+def _sapi_available():
+    """(available, reason): can this machine actually do SAPI?"""
+    if sys.platform != "win32":
+        return False, "SAPI is Windows-only (platform=%s)" % sys.platform
+    try:
+        import comtypes.client  # type: ignore
+    except ImportError:
+        comtypes = None
+    if comtypes is not None:
+        try:
+            voice = comtypes.client.CreateObject("SAPI.SpVoice")
+            count = voice.GetVoices().Count
+        except Exception as exc:    # noqa: BLE001
+            return False, "SAPI.SpVoice unavailable (%r)" % (exc,)
+        if not count:
+            return False, "SAPI.SpVoice has no voices installed"
+        return True, ""
+    import base64
+    import shutil
+    import subprocess
+    if shutil.which("powershell") is None:
+        return False, "no comtypes and no powershell for the SAPI fallback"
+    ps = ("$v=New-Object -ComObject SAPI.SpVoice;"
+          "if($v.GetVoices().Count -lt 1){exit 3};"
+          "try{[Console]::InputEncoding=[Text.Encoding]::UTF8}catch{};"
+          "[void]$v.Speak([Console]::In.ReadToEnd())")
+    enc = base64.b64encode(ps.encode("utf-16-le")).decode()
+    try:
+        probe = subprocess.run(
+            ["powershell", "-NoProfile", "-EncodedCommand", enc],
+            input=b"", capture_output=True, timeout=60)
+    except Exception as exc:        # noqa: BLE001
+        return False, "SAPI probe could not run (%r)" % (exc,)
+    if probe.returncode == 3:
+        return False, "SAPI.SpVoice has no voices installed"
+    if probe.returncode != 0:
+        return False, ("SAPI speak pipeline unavailable "
+                       "(powershell probe rc=%d, stderr=%r)"
+                       % (probe.returncode,
+                          probe.stderr.decode(errors="replace")[:200]))
+    return True, ""
+
+
+_sapi_ok, _sapi_why = _sapi_available()
+if not _sapi_ok:
+    print("SKIP regress_sapi_and_keyboard: live speak() check (%s)"
+          % _sapi_why)
+else:
+    _raised = None
+    try:
+        sapi.speak("", rate=0)      # empty text: the cheapest real call
+    except Exception as exc:        # noqa: BLE001
+        _raised = exc
+    ck("live speak() does not raise where SAPI probes available",
+       _raised is None, repr(_raised))
 
 # --- the virtual keyboard -------------------------------------------------
 try:

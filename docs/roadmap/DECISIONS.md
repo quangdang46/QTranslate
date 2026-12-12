@@ -21,7 +21,7 @@ things.
 **Cost.** Two front ends exist at once. The core is shared, so the cost
 is in the views, not in the behaviour.
 
-**Evidence.** `qtranslate-pyside6-spec.md`, `BASELINE_RESULTS.md`.
+**Evidence.** `BASELINE_RESULTS.md` (the PySide6 spec it accompanied has since been deleted from the repo).
 
 ## D2 -- The font is Tahoma, and it is measured
 
@@ -41,7 +41,7 @@ is 127, Segoe UI 8pt is 135. And the line PITCH in the main window is
 their document's font explicitly -- a stylesheet does not reach a
 `QTextDocument`'s default font.
 
-**Evidence.** the measurement table in `qtranslate-pyside6-spec.md` §1.
+**Evidence.** the measurement table in `docs/review/PYSIDE6_PARITY_2026-10-22.md`.
 
 ## D3 -- The pixel measure is the total ink, not the RGB difference
 

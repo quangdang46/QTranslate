@@ -78,8 +78,7 @@ class StatusBar(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Notifications")
-        self.setStyleSheet(
-            "QWidget{background:#f0f0f0;border-top:1px solid #bfbfbf;}")
+        self.refresh_theme()
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 0, 6, 0)
@@ -105,6 +104,27 @@ class StatusBar(QWidget):
         # The bus outlives the window; drop the handler with it so a
         # closed window stops receiving (and repainting for) posts.
         self.destroyed.connect(self._on_destroyed)
+
+    def refresh_theme(self):
+        """Follow the active theme palette (dark themes left white
+        WindowText on this bar's hardcoded #f0f0f0)."""
+        try:
+            from qtranslate_style import active_palette
+            pal = active_palette()
+            self.setStyleSheet(
+                "QWidget{background:%s;border-top:1px solid %s;}"
+                % (pal["face"], pal["border"]))
+            self._theme_text = pal["text"]
+        except Exception:
+            self._theme_text = None
+        try:
+            if getattr(self, "_msg", None) is not None:
+                if getattr(self, "_latest", None) is not None:
+                    self._show_latest()
+                else:
+                    self._show_ready()
+        except Exception:
+            pass
 
     def _on_destroyed(self, *_a):
         self._dead = True
@@ -145,7 +165,8 @@ class StatusBar(QWidget):
 
     def _window_text(self):
         try:
-            return self.palette().color(QPalette.ColorRole.WindowText).name()
+            return getattr(self, "_theme_text", None) or \
+                self.palette().color(QPalette.ColorRole.WindowText).name()
         except Exception:
             return "#000000"
 

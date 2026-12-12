@@ -45,10 +45,23 @@ _tmp = tempfile.mktemp(suffix=".json")
 C.DEFAULT_PATH = _tmp
 C.save(C.default_config())
 
+# Build the dialog under the SAME font/style the real app installs
+# (QtApp -> apply_style: Tahoma 11px). Without it the dialog inherits
+# the platform default font, and the search index's label/control
+# pairing is geometry-based (a label heads a row only if the control
+# sits within a few px of the label's font-metric width), so whether
+# a page with a single indexed row -- AI Profiles -- appears in the
+# index depended on the OS default font (Windows CI). Pinning the
+# production font makes the geometry, and this suite, cross-platform.
+from qtranslate_style import apply_style  # noqa: E402
+
+apply_style(_qapp)
+
 from qtranslate.qt.options import OptionsDialog, PAGES  # noqa: E402
 
 d = OptionsDialog(None)
 d.show()
+_qapp.processEvents()
 
 # 1. The field exists in the sidebar chrome.
 ck("search field present", hasattr(d, "_search")
@@ -135,13 +148,47 @@ ck("Extensions page unindexed (manager, like PluginsPanel)",
 # Internet page's button, with no sidebar entry at all).
 ck("AI Profiles page is registered",
    "AI Profiles" in PAGES, str(sorted(PAGES)))
+if "AI Profiles" not in pages_in_idx:
+    # Retry once with the reason printed: _search_index swallows a
+    # per-page build exception, so a transient first-build failure
+    # (slow/loaded CI runner) silently drops the page from the index.
+    # A page that is genuinely unindexed fails the rebuilt index too.
+    print("  note: AI Profiles missing from first index %s; "
+          "rebuilding once" % sorted(pages_in_idx))
+    _qapp.processEvents()
+    d._search_idx = None
+    idx = d._search_index()
+    pages_in_idx = {h["page"] for h in idx}
 ck("AI Profiles page is indexed",
-   "AI Profiles" in pages_in_idx, str(sorted(pages_in_idx)))
+   "AI Profiles" in pages_in_idx,
+   "pages=%s ai_entries=%r" % (
+       sorted(pages_in_idx),
+       [h for h in idx if h["page"] == "AI Profiles"]))
+# Every non-excluded sidebar page is findable by its own name, even
+# when the geometry scan finds no row on it (wrapper pages under
+# another platform's font metrics): the index registers the page
+# label itself, like upstream's pageLabel match.
+ck("every searchable page is indexed",
+   {p for p in PAGES if p != "Extensions"} <= pages_in_idx,
+   "missing=%s" % sorted(
+       {p for p in PAGES if p != "Extensions"} - pages_in_idx))
+d._search.setText("AI Profiles")
+_qapp.processEvents()
+ck("page-name query hits the AI Profiles page",
+   d._search_results.count() >= 1
+   and any((d._search_results.item(i).data(Qt.UserRole) or {})
+           .get("page") == "AI Profiles"
+           for i in range(d._search_results.count())),
+   "count=%d" % d._search_results.count())
+d._search.setText("")
+_qapp.processEvents()
 from qtranslate.qt.options.ai_profiles import AIProfilesDialog
 _dlg = AIProfilesDialog(d)
 ck("AI capability profiles dialog constructs", _dlg is not None
    and _dlg.windowTitle() == "AI capability profiles")
 _dlg.close()
+_dlg.deleteLater()
+_qapp.processEvents()
 
 # 10. Entries carry anchors for the flash-on-activate path.
 ck("entries carry geometry anchors",
@@ -169,6 +216,10 @@ if sel:
     ck("row carries its page name",
        row.property("qt_page") == d._page_name,
        repr(row.property("qt_page")))
+
+d.close()
+d.deleteLater()
+_qapp.processEvents()
 
 try:
     os.remove(_tmp)

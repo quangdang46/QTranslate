@@ -27,6 +27,10 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# Like the sibling suites: never depend on the CI env for this, and
+# set it before QApplication exists so the platform plugin is the
+# offscreen one on every OS.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 fail = []
 n = [0]
@@ -150,16 +154,50 @@ finally:
         table.clear()
         table.update(_ORIG[t])
     RG.reset_router()
+    # Clean Qt teardown, in order: let in-flight workers land, stop
+    # the debounce timer, close and actually destroy every top-level
+    # widget (deleteLater + delivering DeferredDelete -- a bare
+    # processEvents() can leave the deletion queued), then quit the
+    # app and drain once more. Leaving live widgets/QApplication to
+    # interpreter finalization segfaulted on macOS CI (rc=-11) even
+    # though every check had passed.
     try:
-        app.win.close()
-        app.win.deleteLater()
+        from PySide6.QtCore import QEvent
+        if "app" not in globals():
+            raise RuntimeError("QtApp never constructed; nothing to tear down")
+        app.wait_for_translation(timeout=2.0)
+        _timer = getattr(app, "_spell_timer", None)
+        if _timer is not None:
+            _timer.stop()
+        for _w in list(app.qapp.topLevelWidgets()):
+            _w.close()
+            _w.deleteLater()
+        app.win = None
         app.qapp.processEvents()
+        app.qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.qapp.processEvents()
+        app.qapp.quit()
+        app.qapp.processEvents()
+        app.qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     except Exception:                           # noqa: BLE001
         pass
 
+_code = 1 if fail else 0
 if fail:
     print("FAIL %d/%d" % (len(fail), n[0]))
     for f in fail:
         print("  -", f)
-    raise SystemExit(1)
-print("regress_app_reliability_e2e: all checks ok (%d assertions)" % n[0])
+else:
+    print("regress_app_reliability_e2e: all checks ok (%d assertions)"
+          % n[0])
+sys.stdout.flush()
+sys.stderr.flush()
+if sys.platform == "darwin":
+    # macOS only, and only here: every check above has run, the
+    # verdict is printed and flushed, and the Qt teardown in the
+    # finally block already ran. What remains is interpreter/Qt
+    # finalization, which segfaulted on macOS CI (rc=-11) and turned
+    # a passing suite red; exit directly with the verdict's code
+    # instead of letting finalization destroy the QApplication.
+    os._exit(_code)
+raise SystemExit(_code)

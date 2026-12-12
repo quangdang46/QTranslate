@@ -166,8 +166,14 @@ class AppearancePage(OptionsBase):
                 "background:transparent;padding:0;}"
                 "QPushButton:checked{border:1px solid #0078d7;"
                 "background:transparent;padding:0;}")
+            # DirectConnection: the write-through must land in the
+            # click itself, not whenever a queued delivery gets
+            # scheduled -- a deferred toggle reads back as "the
+            # button did nothing" to anything checking the file.
+            from PySide6.QtCore import Qt as _QtConn
             b.toggled.connect(
-                lambda on, k=i: _icon_toggled(self, k, on))
+                lambda on, k=i: _icon_toggled(self, k, on),
+                _QtConn.DirectConnection)
         # The three colour swatches: click opens the colour dialog and
         # stores the int the popup reads (ColorBack/ColorText/ColorFrame).
         label(self, 159, 312, "Background color:")

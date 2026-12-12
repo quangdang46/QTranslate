@@ -12,8 +12,10 @@ synthesis, no clipboard snapshot. This suite pins the replacement:
   5. the single-instance lockfile holds across processes on Linux
 
 Offline except (3)/(5), which need DISPLAY -- they run under Xvfb
-and are skipped (not failed) when there is no X server, so the suite
-stays green on headless/Windows/macOS runners.
+and are skipped (not failed) when there is no X server. The backend
+itself is Linux-only (python-xlib is a Linux-only dependency, and
+keyboard_module() rightly returns the `keyboard` package on Windows,
+not None), so off Linux the whole suite skips honestly.
 """
 import os
 import subprocess
@@ -33,6 +35,11 @@ def ck(name, cond, detail=""):
     if not cond:
         fails.append("%s -- %s" % (name, detail))
 
+
+if not sys.platform.startswith("linux"):
+    print("SKIP regress_linux_x11: Linux/X11 backend "
+          "(platform=%s)" % sys.platform)
+    raise SystemExit(0)
 
 from qtranslate import linux_x11 as LX  # noqa: E402
 from qtranslate import platforms  # noqa: E402

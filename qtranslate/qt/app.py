@@ -307,6 +307,15 @@ class QtApp:
             apply_style(self.qapp, theme=record)
         except Exception:
             pass
+        # Widgets painting their own chrome (main-window panes,
+        # status bar) recolour from the new palette; without this a
+        # live switch to a dark theme left black pane text behind.
+        win = getattr(self, "win", None)
+        if win is not None and hasattr(win, "refresh_theme"):
+            try:
+                win.refresh_theme()
+            except Exception:
+                pass
 
     def notify(self, severity, title, body, code=None, source=None):
         """Post a user-facing notification (port of .tmp's

@@ -12,6 +12,8 @@ front ends agree on what the app is configured to do.
 """
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt, QTimer, QPoint
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGroupBox, QLabel,
@@ -527,9 +529,27 @@ class OptionsBase(Base):
                     continue
                 try:
                     self._show_page(name)
-                    idx.extend(self._collect_search(name))
-                except Exception:
+                    entries = self._collect_search(name)
+                except Exception as exc:    # noqa: BLE001
+                    # Never drop a page silently: a build failure here
+                    # is exactly how a page vanishes from search with
+                    # no trace (Windows CI lost AI Profiles this way).
+                    print("options search: page %r failed to build "
+                          "for indexing: %r" % (name, exc),
+                          file=sys.stderr)
                     continue
+                if not entries:
+                    # The scan is geometry-based (label/control
+                    # pairing), so a wrapper page whose single row
+                    # pairs differently under another platform's
+                    # font metrics scans empty even though the page
+                    # built fine. Upstream matches the page label
+                    # itself, so register the page by name rather
+                    # than leaving it unfindable.
+                    entries = [{"page": name, "label": name,
+                                "section": "", "hint": "",
+                                "x": 166, "y": 8}]
+                idx.extend(entries)
         finally:
             self._search_building = False
             try:
@@ -731,8 +751,13 @@ def cfg_set(section: str, key: str, value) -> None:
         cfg = _C.load() or {}
         cfg.setdefault(section, {})[key] = value
         _C.save(cfg)
-    except Exception:
-        pass
+    except Exception as exc:               # noqa: BLE001
+        # Never raise into a Qt slot, but never lose a setting
+        # silently either: a swallowed save failure is
+        # indistinguishable from "the control does nothing".
+        print("cfg_set %s.%s failed: %s: %s"
+              % (section, key, type(exc).__name__, exc),
+              file=sys.stderr)
 
 
 def cfg_section(section: str) -> dict:

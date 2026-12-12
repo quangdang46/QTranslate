@@ -12,7 +12,15 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import tkinter as tk  # noqa: E402
+try:
+    import tkinter as tk  # noqa: E402
+except ImportError as exc:
+    # tkinter is a system package (python3-tk), not a pip dependency:
+    # where it is genuinely absent, screens.py (which imports it)
+    # cannot be checked at all. Skip honestly instead of failing;
+    # where tkinter imports, every check below still runs.
+    print("SKIP regress_screens: tkinter unavailable (%s)" % exc)
+    raise SystemExit(0)
 
 import qtranslate.screens as S  # noqa: E402
 
@@ -83,12 +91,23 @@ ck("no colour outside the measured token table", not UNKNOWN,
    "foreign: %s" % sorted(UNKNOWN))
 
 # build every screen, assert exact geometry
-try:
-    root = tk.Tk()
-    root.withdraw()
-except Exception as e:
-    ck("tk root available for geometry checks", False, repr(e))
+# Tk on Linux needs an X display; headless CI has no $DISPLAY. That is
+# a genuinely absent capability, so the geometry half skips (the
+# static checks above already ran and still gate the exit code).
+# Windows/macOS need no $DISPLAY, and a $DISPLAY that is set but
+# broken still fails below rather than skipping.
+_geometry_skipped = False
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    print("SKIP regress_screens: geometry checks (no $DISPLAY)")
+    _geometry_skipped = True
     root = None
+else:
+    try:
+        root = tk.Tk()
+        root.withdraw()
+    except Exception as e:
+        ck("tk root available for geometry checks", False, repr(e))
+        root = None
 if root is not None:
     for name, (w, h) in EXPECTED.items():
         try:
@@ -162,4 +181,8 @@ if fail:
     for f in fail:
         print("  -", f)
     raise SystemExit(1)
-print("regress_screens: all checks ok (%d assertions)" % n[0])
+if _geometry_skipped:
+    print("regress_screens: static checks ok (%d assertions); "
+          "geometry SKIPPED (no $DISPLAY)" % n[0])
+else:
+    print("regress_screens: all checks ok (%d assertions)" % n[0])

@@ -10,7 +10,16 @@ import subprocess
 
 
 def speak(text: str, rate: int = 0) -> None:
-    """Speak with system SAPI voices (offline, no network)."""
+    """Speak with system SAPI voices (offline, no network).
+
+    Empty/whitespace text is a no-op: there is nothing to say, and
+    SpVoice.Speak("") is not a harmless call everywhere -- through
+    the PowerShell fallback it raises a COM error on machines whose
+    voices probe fine (Windows CI), which would turn "nothing to
+    speak" into a caller-visible failure.
+    """
+    if not (text or "").strip():
+        return
     try:
         import comtypes.client  # type: ignore
     except ImportError:
@@ -22,8 +31,12 @@ def speak(text: str, rate: int = 0) -> None:
             # stdin arrives as UTF-8 bytes, but [Console]::In decodes
             # per InputEncoding -- the OEM codepage on a bare
             # powershell.exe -- so non-ASCII text (Vietnamese, CJK)
-            # would reach Speak() mojibake'd without this.
-            "[Console]::InputEncoding=[Text.Encoding]::UTF8;"
+            # would reach Speak() mojibake'd without this. Guarded:
+            # with stdin redirected and no console attached (CI,
+            # services) the setter itself throws, and losing the
+            # encoding hint must not lose the speech with it.
+            "try{[Console]::InputEncoding=[Text.Encoding]::UTF8}"
+            "catch{};"
             "[void]$v.Speak([Console]::In.ReadToEnd())"
         )
         enc = base64.b64encode(ps.encode("utf-16-le")).decode()
