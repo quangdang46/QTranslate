@@ -272,16 +272,46 @@ ck("page shows the LEGACY defaults for the new rows",
    str({k: page._hk_labels[k].text() for k in
         ("HotKeyShowImages", "HotKeyTranslate",
          "HotKeyReplaceWithRewrite")}))
-page.close()
-page.deleteLater()
-win.close()
-win.deleteLater()
-_qapp.processEvents()
-# Proper Qt teardown (deleteLater + DeferredDelete delivery, then
-# quit): leaving live widgets/QApplication to interpreter
-# finalization segfaulted on macOS CI (rc=-11) after all checks ok.
+# Verdict BEFORE any teardown. On macOS CI the crash (rc=-11) came
+# after the last check but before the verdict print: it was inside
+# the teardown itself (close/deleteLater/processEvents delivering
+# queued _on_ui callbacks from the still-running hotkey capture
+# threads into dying widgets), so the os._exit below it never ran.
+# Every check is done here; nothing after this point can change the
+# result, so print + flush first.
+C.DEFAULT_PATH = _saved
+_code = 1 if FAIL else 0
+if FAIL:
+    print("FAIL %d/%d" % (len(FAIL), n[0]), flush=True)
+    for f in FAIL:
+        print("  -", f, flush=True)
+else:
+    print("regress_hotkey_scope_split: all checks ok (%d assertions)"
+          % n[0], flush=True)
+sys.stdout.flush()
+sys.stderr.flush()
+if sys.platform in ("darwin", "win32"):
+    # All checks ran and the verdict is flushed; skip Qt teardown
+    # and interpreter finalization entirely (rc=-11 mac / access
+    # violation win). Unlike regress_app_reliability_e2e, this
+    # suite leaves hotkey capture threads in flight, so draining
+    # the event loop during teardown is itself the crash site.
+    os._exit(_code)
+# Linux: proper Qt teardown (mirrors regress_app_reliability_e2e):
+# let in-flight workers land, stop timers, close + deleteLater +
+# DeferredDelete delivery, then quit and drain once more.
 try:
-    from PySide6.QtCore import QEvent
+    from PySide6.QtCore import QEvent, QTimer
+    app.wait_for_translation(timeout=2.0)
+    _timer = getattr(app, "_spell_timer", None)
+    if _timer is not None:
+        _timer.stop()
+    for _t in _qapp.findChildren(QTimer):
+        _t.stop()
+    page.close()
+    page.deleteLater()
+    win.close()
+    win.deleteLater()
     for _w in list(_qapp.topLevelWidgets()):
         _w.close()
         _w.deleteLater()
@@ -292,19 +322,4 @@ try:
     _qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 except Exception:  # noqa: BLE001
     pass
-
-C.DEFAULT_PATH = _saved
-_code = 1 if FAIL else 0
-if FAIL:
-    print("FAIL %d/%d" % (len(FAIL), n[0]))
-    for f in FAIL:
-        print("  -", f)
-else:
-    print("regress_hotkey_scope_split: all checks ok (%d assertions)" % n[0])
-sys.stdout.flush()
-sys.stderr.flush()
-if sys.platform in ("darwin", "win32"):
-    # Verdict flushed, teardown done; skip Qt finalization (rc=-11
-    # mac / access violation win during QApplication destruction).
-    os._exit(_code)
 raise SystemExit(_code)
