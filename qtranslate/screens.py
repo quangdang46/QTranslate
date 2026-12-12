@@ -310,11 +310,13 @@ def main_window(root):
         "Double Ctrl => Show main window (with translation of selected "
         "text, if any)\n"
         "Ctrl+Q => Translate selected text and show it in popup window\n"
-        "Ctrl+Shift+Q => Show dictionary window\n"
+        "Ctrl+D => Show dictionary window\n"
+        "Ctrl+Shift+Q => Show images for selected text\n"
         "Ctrl+E => Listen to selected text\n\n"
         "Main window hotkeys:\n"
         "Ctrl+Enter => Translate text\n"
-        "Ctrl+N => Clear current translation")
+        "Ctrl+Shift+X => Clear current translation\n"
+        "Ctrl+Shift+S => Swap translation direction")
     _pane(win, 1, 30, MAIN_WIDTH - 3, 151, help_text)
     for glyph, x in (("🎤", 451), ("🎧", 472)):
         tk.Label(win, text=glyph, bg=WINDOW,

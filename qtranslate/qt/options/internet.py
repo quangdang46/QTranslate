@@ -64,12 +64,14 @@ class InternetPage(OptionsBase):
         self._px_fields = []
         f1 = field(self, 248, 133, 277, 20, enabled=(idx == 2))
         f1.setToolTip("Proxy host")
+        f1.setPlaceholderText("Proxy host")
         f1.setText(str(proxy.get("Host", proxy.get("Address", ""))))
         f1.editingFinished.connect(
             lambda: cfg_set("Proxy", "Host", f1.text()))
         f2 = field(self, 532, 133, 95, 20,
                    str(proxy.get("Port", "0")), enabled=(idx == 2))
         f2.setToolTip("Proxy port")
+        f2.setPlaceholderText("Port")
         f2.editingFinished.connect(
             lambda: cfg_set("Proxy", "Port", f2.text()))
         self._px_fields += [f1, f2]
@@ -77,6 +79,7 @@ class InternetPage(OptionsBase):
                    str(proxy.get("Username", proxy.get("UserName", ""))),
                    enabled=(idx == 2))
         f3.setToolTip("Proxy username")
+        f3.setPlaceholderText("Username (optional)")
         f3.editingFinished.connect(
             lambda: cfg_set("Proxy", "Username", f3.text()))
         # Proxy.Password never lives in Options.json (.tmp keeps it in
@@ -93,6 +96,7 @@ class InternetPage(OptionsBase):
             _px_pw = ""
         f4 = field(self, 441, 159, 186, 20, _px_pw, enabled=(idx == 2))
         f4.setToolTip("Proxy password")
+        f4.setPlaceholderText("Password (optional)")
         try:
             from PySide6.QtWidgets import QLineEdit
             f4.setEchoMode(QLineEdit.Password)

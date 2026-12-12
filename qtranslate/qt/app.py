@@ -1383,11 +1383,18 @@ class QtApp:
                 except Exception:
                     translated = ""
             if not translated:
+                # #34: a silent no-op read as a broken button.
+                self._status_message(
+                    "Nothing to swap yet — translate something first.")
                 return
             src = self.source
             if src == "auto":
                 src = getattr(self, "_detected_src", "") or ""
                 if not src:
+                    self._status_message(
+                        "Source is Auto-Detect and no language was "
+                        "detected yet — translate first, or pick a "
+                        "source language to swap.")
                     return
             self.source, self.target = self.target, src
             # .tmp clears detectedSourceLanguage on swap: the detection
@@ -2088,8 +2095,15 @@ class QtApp:
 
     def show_about(self):
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.about(self.win, "About QTranslate",
-                          "QTranslate 6.10.0\n\nA clean-room Python port.")
+        from qtranslate import __version__
+        QMessageBox.about(
+            self.win, "About QTranslate",
+            "QTranslate %s\n\n"
+            "An unofficial clean-room Python/PySide6 port of "
+            "QTranslate 6.10.\n\n"
+            "License: see the bundled LICENSE file.\n"
+            "Project: https://github.com/quangdang46/QTranslate"
+            % __version__)
 
     def set_hotkeys_enabled(self, on):
         """The tray's checkable item: the hotkeys are UNREGISTERED and

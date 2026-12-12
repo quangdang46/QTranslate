@@ -257,6 +257,7 @@ class HistoryWindow(Base):
     def _field(self):
         from PySide6.QtWidgets import QLineEdit
         e = QLineEdit()
+        e.setPlaceholderText("Search history…")
         e.setStyleSheet("QLineEdit{background:#fff;border:none;}")
         put(self, e, 4, 34, 467, 21)
         return e
@@ -296,6 +297,18 @@ class HistoryWindow(Base):
                 continue
             visible.append((hi, entry))
         self._visible = visible
+        if not visible:
+            from PySide6.QtWidgets import QLabel as _QL
+            msg = ("No history matches your search. "
+                   "Clear the search to see every entry."
+                   if query else
+                   "No translations yet. Translate something in the "
+                   "main window and it will appear here.")
+            empty = _QL(msg, self._rows)
+            empty.setWordWrap(True)
+            empty.setStyleSheet("color:#777777;background:transparent;")
+            empty.setGeometry(24, 40, 414, 48)
+            empty.show()
         try:
             from qtranslate import config as _cfg
             expand = _cfg.expand_history_items()

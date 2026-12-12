@@ -1,12 +1,12 @@
 ﻿Genel kısayol tuşları (varsayılan değerler):
 Çift Ctrl => Ana pencereyi göster (seçilen metnin herhangi bir çevirisi ile)
 Ctrl+Q => Seçilen metni çevir ve açılır pencerede göster
-Ctrl+Shift+Q => Sözlük penceresini göster
+Ctrl+D => Sözlük penceresini göster
 Ctrl+E => Seçilen metni dinle
 
 Ana pencere kısayol tuşları:
 Ctrl+Enter => Metni çevir
-Ctrl+N => Şu anki çeviriyi temizle
+Ctrl+Shift+X => Şu anki çeviriyi temizle
 Ctrl+D => Sözlüğü göster
 Ctrl+Alt+1..9 => 1ile 9 arasında seçilen çeviri hizmeti ile sözlüğü göster
 Ctrl+H => Çeviri geçmişini göster

@@ -1,12 +1,12 @@
 Systémové klávesové zkratky (výchozí hodnoty):
 2x Ctrl => Zobrazit hlavní okno (s překladem textu, pokud byl nějaký vybrán)
 Ctrl+Q => Přeložit vybraný text a zobrazit ho ve vyskakovacím okně
-Ctrl+Shift+Q => Zobrazit vybraný text ve Slovníku
+Ctrl+D => Zobrazit vybraný text ve Slovníku
 Ctrl+E => Poslechnout si vybraný text
 
 Klávesové zkratky:
 Ctrl+Enter => Přeložit text v hlavním okně
-Ctrl+N => Vymazat současný překlad
+Ctrl+Shift+X => Vymazat současný překlad
 Ctrl+D => Zobrazit slovník
 Ctrl+Alt+1..9 => Zobrazit slovník s vybranou překladatelskou službou 1..9
 Ctrl+H => Zobrazit okno s historií překladů

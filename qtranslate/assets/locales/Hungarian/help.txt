@@ -1,12 +1,12 @@
 ﻿Globális billentyűparancsok (alapértelmezett értékek):
 Dupla kattintás a Ctrl lenyomásakor => A fő ablak megjelenítése (a kijelölt szöveg fordításával, ha van)
 Ctrl+Q => A kijelölt szöveg lefordítása és megjelenítése egy felbukkanó ablakban
-Ctrl+Shift+Q => A szótár ablakának megjelenítése
+Ctrl+D => A szótár ablakának megjelenítése
 Ctrl+E => A kijelölt szöveg felolvasása
 
 Fő ablak billentyűparancsai:
 Ctrl+Enter => Szöveg lefordítása
-Ctrl+N => A jelenlegi fordítás törlése
+Ctrl+Shift+X => A jelenlegi fordítás törlése
 Ctrl+D => Szótár megjelenítése
 Ctrl+Alt+1..9 => Szótár megjelenítése a kiválasztott 1..9. fordítási szolgáltatással
 Ctrl+H => Fordítási előzmények megjelenítése

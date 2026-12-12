@@ -101,7 +101,7 @@ class DictionaryWindow(Base):
     """The dictionary window: the language row, the result area and the
     strip of dictionary services along the bottom."""
 
-    ORIGIN, SIZE = (1, 31), (474, 301)
+    ORIGIN, SIZE = (1, 31), (620, 301)
 
     def __init__(self, app):
         super().__init__()
@@ -120,14 +120,14 @@ class DictionaryWindow(Base):
         # The language combo, the white box that holds the two navigation
         # arrows on the left and the search and history buttons on the
         # right, and the ':' menu.
-        self.cmb_lang = combo(self, 4, 35, 154, "English", 19,
+        self.cmb_lang = combo(self, 4, 35, 170, "English", 19,
                               values=app.source_names())
         # Native's combo puts its text eight pixels inside the frame, not
         # the five the shared stylesheet gives every other combo.
         self.cmb_lang.setStyleSheet("QComboBox{padding-left:7px;}")
-        panel(self, 163, 34, 283, 22, "navbox")
-        self.btn_prev = button(self, 168, 38, 12, "")
-        self.btn_next = button(self, 180, 38, 12, "")
+        panel(self, 179, 34, 429, 22, "navbox")
+        self.btn_prev = button(self, 184, 38, 14, "")
+        self.btn_next = button(self, 198, 38, 14, "")
         for b in (self.btn_prev, self.btn_next):
             b.setStyleSheet("QPushButton{border:none;background:transparent;}")
         # The < > pair walks the session's search history, the way the
@@ -137,49 +137,53 @@ class DictionaryWindow(Base):
         self._qpos = -1
         self.btn_prev.clicked.connect(lambda: self._step_query(-1))
         self.btn_next.clicked.connect(lambda: self._step_query(1))
-        for x, arrow in ((168, "◀"), (180, "▶")):
+        for x, arrow in ((185, "◀"), (199, "▶")):
             lab = label(self, x, 45, arrow, color=DIM)
             lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         # The search field: native's row is [language v] [<][>] [field]
         # [magnifier] [clock] [menu], and the white box the field sits
         # in is the navbox panel drawn above.
-        self.inp = field(self, 196, 36, 205, 18, "")
+        self.inp = field(self, 216, 36, 330, 18, "")
+        self.inp.setPlaceholderText("Type a word and press Enter")
         self.inp.returnPressed.connect(self.do_search)
-        self.lbl_search = icon(self, 407, 37, "ui_icons", "search")
+        self.lbl_search = icon(self, 552, 37, "ui_icons", "search")
         self.lbl_search.mousePressEvent = self._search_clicked
-        icon(self, 427, 37, "ui_icons", "history")
-        self.btn_menu = button(self, 452, 37, 16, "")
+        icon(self, 574, 37, "ui_icons", "history")
+        self.btn_menu = button(self, 598, 37, 16, "")
         self.btn_menu.setObjectName("flat")
         self.btn_menu.clicked.connect(self.show_header_menu)
-        icon(self, 452, 37, "ui_icons", "menu")
+        icon(self, 598, 37, "ui_icons", "menu")
 
         # ---- the result area (capture y 56..306) ------------------------
         # Native leaves it empty, and it is the window's own face colour
         # -- not a white pane -- with the scrollbar down its right side.
-        vline(self, 445, 56, 306)
-        rect(self, 457, 56, 6, 250, "#f9f9f9", "sbtrack")
-        label(self, 460, 55, "⌃", color=DIM)
-        label(self, 460, 248, "⌄", color=DIM)
+        vline(self, 591, 56, 306)
+        rect(self, 603, 56, 6, 250, "#f9f9f9", "sbtrack")
+        label(self, 606, 55, "⌃", color=DIM)
+        label(self, 606, 248, "⌄", color=DIM)
         self.out = QTextEdit()
         self.out.setAcceptRichText(True)
         self.out.setFrameShape(QTextEdit.NoFrame)
         self.out.setReadOnly(True)
         self.out.setStyleSheet("QTextEdit{background:transparent;border:none;}")
-        put(self, self.out, 1, 56, 444, 250)
+        put(self, self.out, 1, 56, 590, 250)
+        self.out.setPlaceholderText(
+            "No lookup yet. Type a word above and press Enter; "
+            "results from the dictionary selected below appear here.")
         # The window's client geometry for the result pane, with and
         # without the chip strip: while chips are up they take the top
         # 22px of the result area and the pane shrinks to make room.
         # (put() coordinates are screenshot coordinates; these are the
         # client-space setGeometry() tuples.)
-        self._out_full = (0, 25, 444, 250)
-        self._out_chips = (0, 47, 444, 228)
+        self._out_full = (0, 25, 590, 250)
+        self._out_chips = (0, 47, 590, 228)
         self._chip_active = ""
 
         # ---- the word-chip strip (.tmp DictionaryChipController) --------
         # Multi-word input ("alpha, beta gamma") becomes one clickable
         # chip per word; clicking a chip looks THAT word up. Hidden
         # until a multi-word search needs it.
-        self.chip_strip = put(self, QWidget(), 1, 56, 444, 20)
+        self.chip_strip = put(self, QWidget(), 1, 56, 590, 20)
         chip_lay = QHBoxLayout(self.chip_strip)
         chip_lay.setContentsMargins(0, 0, 0, 0)
         chip_lay.setSpacing(4)
@@ -271,14 +275,19 @@ class DictionaryWindow(Base):
         self._strip_parts += [cell, vline(self, x, STRIP_Y,
                                           STRIP_Y + STRIP_H)]
         self._strip_parts.append(
-            icon(self, x + 4, STRIP_Y + 3, "dict_icons",
+            icon(self, x + 3, STRIP_Y + 3, "dict_icons",
                  DICT_ICONS.get(name, "")))
-        lab = QLabel(name[:1] + "...")
+        from PySide6.QtGui import QFont as _QF, QFontMetrics as _QFM
+        _f = _QF(self.font()); _f.setPixelSize(11)
+        lab = QLabel(_QFM(_f).elidedText(
+            name, Qt.ElideRight, max(12, cell_w - 26)))
         lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         lab.setStyleSheet("QLabel{background:transparent;color:#000000;}")
-        lab.setFixedSize(14, 16)
+        lab.setFixedSize(max(12, cell_w - 24), 16)
+        lab.setToolTip(name)
+        cell.setToolTip(name)
         lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        put(self, lab, x + 28, STRIP_Y + 3, 14, 16)
+        put(self, lab, x + 22, STRIP_Y + 3, max(12, cell_w - 24), 16)
         self._strip_parts.append(lab)
         return cell
 

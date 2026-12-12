@@ -126,8 +126,9 @@ LANG_DEFAULTS = {"LanguageFrom": 1, "LanguageTo": 57,
 # Defaults scraped from a real Options.json (Contents/Appearance/Advanced).
 DEFAULT_HOTKEY_DOC = (
     "Double Ctrl => Show main window; Ctrl+Q => popup translate; "
-    "Ctrl+Shift+Q => dictionary; Ctrl+E => listen; "
-    "Ctrl+Enter => translate; Ctrl+N => clear")
+    "Ctrl+D => dictionary; Ctrl+Shift+Q => show images; "
+    "Ctrl+E => listen; Ctrl+Enter => translate; "
+    "Ctrl+Shift+X => clear; Ctrl+Shift+S => swap")
 
 # HotKey* names: 17 real entries in Options.json HotKeys section
 # (EnableHotKeys + these 17; verified, no duplicates). Value 0 = unbound.

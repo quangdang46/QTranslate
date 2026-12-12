@@ -33,8 +33,8 @@ class AdvancedPage(OptionsBase):
         group(self, 152, 35, 484, 180, "Advanced")
         for cy, t, key, values in [
                 (55, "Default browser:", "DefaultBrowserId",
-                 ["Internet Explorer", "Default browser", "Firefox",
-                  "Chrome", "Edge"]),
+                 ["Default browser", "Firefox", "Chrome", "Edge",
+                  "Safari"]),
                 (79, "Copy action:", "CopyAction",
                  ["Ctrl + C", "Ctrl + Insert", "Shift + Insert"]),
                 (103, "Keyboard layout indicator:",

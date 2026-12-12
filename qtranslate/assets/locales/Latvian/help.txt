@@ -1,12 +1,12 @@
 ﻿Sistēmas taustiņu kombinācijas (noklusējums):
 Double Ctrl => Rādīt programmas glaveno logu (ja ir izdalīts teksts, ar tulkojumu)
 Ctrl+Q => Tulkot izdalīto tekstu un parādīt upeldošajā logā
-Ctrl+Shift+Q => Rādīt vārdnīcas logu
+Ctrl+D => Rādīt vārdnīcas logu
 Ctrl+E => Noklausīties izdalīto tekstu
 
 Taustiņu kombinācijas galvenajā logā:
 Ctrl+Enter => Tulkot tekstu
-Ctrl+N => Nodzēst tekošo tulkojumu
+Ctrl+Shift+X => Nodzēst tekošo tulkojumu
 Ctrl+D => Rādīt vārdnīcu
 Ctrl+Alt+1..9 => Rādīt vārdnīcu ar izvēlēto (1..9) servisu
 Ctrl+H => Rādīt tulkojumu vēsturi

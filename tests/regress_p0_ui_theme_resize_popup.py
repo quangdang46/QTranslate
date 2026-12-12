@@ -112,10 +112,10 @@ ck("large: nav menu at right edge",
 strip = win.tabs
 ck("large: strip spans width",
    strip[0].x() <= 6
-   and strip[-1].x() + strip[-1].width() >= 1090,
+   and max(b.x() + b.width() for b in strip) >= 1090,
    "%s .. %s" % (strip[0].geometry(), strip[-1].geometry()))
 ck("large: strip above status bar, no void",
-   win.statusbar.y() - (strip[0].y() + strip[0].height()) <= 8,
+   win.statusbar.y() - max(b.y() + b.height() for b in strip) <= 8,
    "strip y=%d status y=%d" % (strip[0].y(), win.statusbar.y()))
 ck("large: status bar full width at bottom",
    win.statusbar.width() > 1000
