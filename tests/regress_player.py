@@ -3,10 +3,12 @@
 Native `FUN_00461642` plays an in-memory mp3 via BASS
 (`BASS_StreamCreateFile(mem=TRUE,...)` + `BASS_SYNC_END` + `ChannelPlay
 restart=1`); on failure the app falls back to SAPI. `player.play_text`
-mirrors that chain: online TTS mp3 -> BASS, any failure -> SAPI.
+mirrors that chain per platform: online TTS mp3 -> platform player
+(BASS/afplay/mpv-ffplay), any failure -> offline voice
+(SAPI/say/espeak).
 
-Offline: google_tts / play_mp3_bytes / sapi.speak are monkey-patched;
-no audio, no network.
+Offline: google_tts and the platform player/voice seams are
+monkey-patched; no audio, no network.
 """
 import os
 import sys
@@ -27,14 +29,18 @@ import qtranslate.player as P
 import sys as _sys
 
 _DARWIN = _sys.platform == "darwin"
+_LINUX = _sys.platform.startswith("linux")
 # The online mp3 player and the offline voice are platform functions:
-# BASS/SAPI on Windows, afplay/say on macOS. The orchestration pinned
-# here is the same on both -- online mp3 -> platform player, any
-# failure -> offline voice -- so the seams patched below are the ones
-# the running platform actually calls.
+# BASS/SAPI on Windows, afplay/say on macOS, mpv/ffplay + espeak/spd-say
+# on Linux. The orchestration pinned here is the same on all three --
+# online mp3 -> platform player, any failure -> offline voice -- so
+# the seams patched below are the ones the running platform actually
+# calls. (The Linux player returns the player name it used, which
+# play_text reports as the backend; the fake returns "ffplay".)
 _ONLINE_PLAYER = ("_play_mp3_bytes_darwin" if _DARWIN
+                  else "_play_mp3_bytes_linux" if _LINUX
                   else "play_mp3_bytes")
-_ONLINE_BACKEND = "afplay" if _DARWIN else "bass"
+_ONLINE_BACKEND = "afplay" if _DARWIN else "ffplay" if _LINUX else "bass"
 
 # --- online path ---------------------------------------------------------
 import qtranslate.tts as TTS
@@ -47,8 +53,14 @@ _orig_speak = None
 
 TTS.google_tts = lambda t, l, slow=False: (_calls.__setitem__("slow", slow),
                                            b"MP3")[1]
-setattr(P, _ONLINE_PLAYER,
-        lambda data, block=True: _calls.__setitem__("bytes", data))
+
+
+def _fake_online_player(data, block=True):
+    _calls["bytes"] = data
+    return _ONLINE_BACKEND
+
+
+setattr(P, _ONLINE_PLAYER, _fake_online_player)
 try:
     used = P.play_text("hello", "vi", slow=False)
     ck("online success uses the platform player",
@@ -63,7 +75,7 @@ finally:
 # --- slow flag propagation ----------------------------------------------
 TTS.google_tts = lambda t, l, slow=False: (_calls.__setitem__("slow2", slow),
                                            b"MP3")[1]
-setattr(P, _ONLINE_PLAYER, lambda data, block=True: None)
+setattr(P, _ONLINE_PLAYER, lambda data, block=True: _ONLINE_BACKEND)
 try:
     P.play_text("hello", "vi", slow=True)
     ck("slow=True reaches the TTS builder", _calls.get("slow2") is True,
@@ -109,6 +121,39 @@ if _DARWIN:
         TTS.google_tts = _orig_tts
         TTS.bing_tts = _orig_bing_tts
         P._speak_darwin = _orig_darwin_speak
+elif _LINUX:
+    # Linux has no SAPI: the offline voice is espeak/spd-say via
+    # _speak_linux, and slow is forwarded as a flag (the -s wpm
+    # mapping lives inside _speak_linux), not as a SAPI rate.
+    _orig_linux_speak = P._speak_linux
+
+    def _linux_speak(text, lang="", slow=False):
+        _seen["text"] = text
+        _seen["lang"] = lang
+        _seen["slow"] = slow
+        return "espeak-ng"
+
+    P._speak_linux = _linux_speak
+    TTS.google_tts = _boom
+    TTS.bing_tts = _boom
+    try:
+        used = P.play_text("xin chào", "vi", slow=False)
+        ck("online failure falls back to the offline voice",
+           used == "espeak-ng", used)
+        ck("offline voice receives the text",
+           _seen.get("text") == "xin chào", repr(_seen.get("text")))
+        ck("offline voice receives the language",
+           _seen.get("lang") == "vi", repr(_seen.get("lang")))
+        ck("slow=False forwarded to the offline voice",
+           _seen.get("slow") is False, repr(_seen.get("slow")))
+        _seen.clear()
+        P.play_text("x", "vi", slow=True)
+        ck("slow=True forwarded to the offline voice",
+           _seen.get("slow") is True, repr(_seen.get("slow")))
+    finally:
+        TTS.google_tts = _orig_tts
+        TTS.bing_tts = _orig_bing_tts
+        P._speak_linux = _orig_linux_speak
 else:
     import qtranslate.sapi as SAPI
     _orig_sapi = SAPI.speak

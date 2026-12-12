@@ -17,7 +17,7 @@ The core is shared and knows nothing about either toolkit: `engine.py`,
 `registry.py`, `config.py`, `history.py`, `reliability.py`, `session.py`,
 `extensions.py`, `sdk.py`, `providers/`, `services/`.
 
-The Qt view is the one the spec in `qtranslate-pyside6-spec.md` describes.
+The Qt view is the parity port measured in `docs/review/PYSIDE6_PARITY_2026-10-22.md`.
 `qtranslate_style.py` holds its tokens, and `qtranslate_ui.py` is the
 layout-only reference renderer that proved the geometry before the real
 windows existed.

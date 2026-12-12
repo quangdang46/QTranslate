@@ -158,9 +158,13 @@ def main(argv):
         # lines name an external source, so they are not dangling refs. The
         # attribution is often in the PRECEDING paragraph ("REA's own
         # README ..."), so look at the paragraph before as well as the one
-        # holding the citation.
+        # holding the citation. Dated review notes are exempt here too,
+        # like the dead-test/dead-port checks above: they cite the docs
+        # that existed when they were written (e.g. a since-deleted
+        # handoff log), and rewriting them would falsify the record.
         paras = re.split(r"\n\s*\n", text)
-        for cite in set(DOC_CITE.findall(text)):
+        doc_cites = () if historical else set(DOC_CITE.findall(text))
+        for cite in doc_cites:
             if cite in md_paths or cite in md_names:
                 continue
             holder = [p for p in paras if cite in p]

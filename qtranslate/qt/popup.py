@@ -884,6 +884,23 @@ class PopupWindow(QWidget):
         # line mid-glyph behind the provider strip (measured: 53px
         # document in a 45px body). Add both margins back.
         body_h += self._text_margin()
+        # QFontMetrics.boundingRect under-measures the document's own
+        # line layout on some platforms/fonts (Windows: 58px body for
+        # a 60px wrapped document), and the shortfall grows per line,
+        # so a fixed pad alone is not enough. Measure the document
+        # itself at the body's real text width (minus the margins,
+        # the conservative column) and keep a small slack for
+        # sub-pixel line-height rounding.
+        if body_h <= 2000:
+            try:
+                import math
+                doc = self.lbl_text.document()
+                doc.setTextWidth(max(
+                    40, w - 2 * PAD - self._text_margin()))
+                body_h = max(body_h, math.ceil(doc.size().height()))
+            except Exception:
+                pass
+        body_h += 4
         # .tmp PopupSizing caps the body at a screen fraction and scrolls
         # the rest; QTextEdit scrolls internally once body_h is capped
         # (ScrollBarAsNeeded). The absolute cap keeps a huge result a

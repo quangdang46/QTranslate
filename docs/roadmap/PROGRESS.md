@@ -495,7 +495,7 @@ ids 60/70/71) are all in place now, and native's third mode speaks the
 selected text in BOTH front ends.
 
 **The language combo's list ran off the screen.** NOT fixed; it is the
-first item in `HANDOFF.md`. The combo lists all 75 provider languages;
+first item in the since-deleted handoff log. The combo lists all 75 provider languages;
 native's lists a fixed set from its locale pack.
 
 **The extension platform reached the UI.** The audit was right: the

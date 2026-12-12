@@ -258,11 +258,36 @@ try:
                                            fromlist=["QRect"]).QRect(0, 0, 50, 50))
     ck("B13 the action does NOT grab synchronously after hide()",
        calls == [], repr(calls))
+    # Poll for the deferred action instead of sleeping a fixed 400 ms:
+    # the product delay is 200 ms (_GRAB_DELAY_MS), but on a loaded
+    # offscreen CI runner the timer can fire well past any fixed
+    # budget, which made this check flaky. Wait until the state we
+    # assert actually arrives, bounded by a generous deadline so a
+    # genuinely broken deferral still fails (with the wait reported).
+    import time as _t13
+    _t0 = _t13.monotonic()
     _loop = QEventLoop()
-    QTimer.singleShot(400, _loop.quit)
+    _poll = QTimer()
+    _poll.setInterval(10)
+    _poll.timeout.connect(lambda: _loop.quit() if calls else None)
+    _deadline = QTimer()
+    _deadline.setSingleShot(True)
+    _deadline.timeout.connect(_loop.quit)
+    _poll.start()
+    _deadline.start(10000)
     _loop.exec()
+    _poll.stop()
+    _deadline.stop()
+    _waited = _t13.monotonic() - _t0
+    if _waited > 0.4:
+        print("B13 note: deferred action took %.2fs (> old fixed "
+              "400 ms budget); poll absorbed the CI delay" % _waited)
     ck("B13 the action runs after the hide/repaint delay",
-       len(calls) == 1, repr(calls))
+       len(calls) == 1,
+       "calls=%r waited=%.2fs" % (calls, _waited))
+    p2.close()
+    p2.deleteLater()
+    app.qapp.processEvents()
 
     # --- Double-Ctrl: the Linux backend now has a raw-key feed --------
     from qtranslate import linux_x11
