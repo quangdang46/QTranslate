@@ -2,11 +2,15 @@
 """Provider API-key paths ported from the .tmp plugin services:
 
 - google-services GoogleTranslatorService: official v2 endpoint first
-  when General.GoogleTranslateApiKey is set, unofficial gtx fallback.
+  when a Google Translate API key is configured, unofficial gtx fallback.
 - deepl-services DeepLTranslatorService: official api.deepl.com first
-  when General.DeeplApiKey is set, free web fallback.
+  when a DeepL API key is configured, free web fallback.
 - google-services GoogleOCRService: Vision images:annotate gated on
-  General.GoogleVisionApiKey.
+  a Google Vision API key.
+
+Keys live in secrets.json (issue #36): the legacy Options.json slots
+below migrate there on config.load, and keys ride in headers
+(x-goog-api-key / Authorization), never the URL query.
 """
 import io
 import json
@@ -55,10 +59,14 @@ def _capture(payload, seen):
 
 
 def _with_cfg(section, key, value):
-    """Point config at a temp file carrying one key."""
+    """Point config at a temp file carrying one key.
+
+    Its own temp DIRECTORY: secrets.json sits beside Options.json, so
+    a bare mkstemp in /tmp would share one secrets store across runs.
+    """
     import tempfile
-    fd, path = tempfile.mkstemp(suffix=".json")
-    os.close(fd)
+    path = os.path.join(tempfile.mkdtemp(prefix="qtkeys-"),
+                        "Options.json")
     with open(path, "w") as f:
         json.dump({section: {key: value}}, f)
     old = config.DEFAULT_PATH
@@ -82,8 +90,12 @@ def main():
     ck("official endpoint",
        seen and "translation.googleapis.com" in seen[0].full_url,
        seen[0].full_url if seen else "")
-    ck("key in query",
-       seen and "key=K1" in seen[0].full_url)
+    ck("key NOT in URL",
+       seen and "K1" not in seen[0].full_url,
+       seen[0].full_url if seen else "")
+    ck("key in x-goog-api-key header",
+       seen and seen[0].get_header("X-goog-api-key") == "K1",
+       repr(seen[0].headers) if seen else "")
     body = json.loads(seen[0].data.decode())
     ck("body shape", body.get("q") == "Hello"
        and body.get("target") == "vi" and body.get("source") == "en"
@@ -125,6 +137,7 @@ def main():
        calls and "translation.googleapis.com" in calls[0], str(calls))
 
     print("== no key -> unofficial only ==")
+    old, path = _with_cfg("General", "GoogleTranslateApiKey", "")
     seen.clear()
     common.http_open = _capture(
         [[["ok", "hi", None, None]], None, "en"], seen)
@@ -132,6 +145,7 @@ def main():
         out = google_translate.translate("hi", "en", "vi")
     finally:
         common.http_open = orig
+        config.DEFAULT_PATH = old
     ck("gtx used", "translate_a/single" in seen[0].full_url
        and "translation.googleapis.com" not in seen[0].full_url,
        seen[0].full_url)
@@ -212,10 +226,13 @@ def main():
     finally:
         common.http_open = orig
     ck("vision result", res == ("Hello world", "en"), str(res))
-    ck("vision endpoint",
-       seen and seen[0].full_url.startswith(
-           "https://vision.googleapis.com/v1/images:annotate?key=VK"),
+    ck("vision endpoint (no key in URL)",
+       seen and seen[0].full_url
+       == "https://vision.googleapis.com/v1/images:annotate",
        seen[0].full_url if seen else "")
+    ck("vision key in x-goog-api-key header",
+       seen and seen[0].get_header("X-goog-api-key") == "VK",
+       repr(seen[0].headers) if seen else "")
     body = json.loads(seen[0].data.decode())
     feat = body["requests"][0]["features"][0]
     ck("TEXT_DETECTION", feat.get("type") == "TEXT_DETECTION")

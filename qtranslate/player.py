@@ -245,6 +245,18 @@ def _play_mp3_bytes_linux(data: bytes, block: bool = True) -> str:
         raise
 
 
+def _guarded_text_argv(text: str) -> list:
+    """Argv tail for a speech CLI: ``--`` before dash-leading text.
+
+    Without it, text like ``-v Fred`` / ``--help`` / ``-o out`` is
+    parsed as options by say/espeak/spd-say instead of being spoken
+    (option injection from translated text). ``--`` is the POSIX
+    end-of-options marker all three accept; it is only inserted when
+    needed so ordinary argv stays unchanged."""
+    text = "" if text is None else str(text)
+    return ["--", text] if text.startswith("-") else [text]
+
+
 def _speak_darwin(text: str, lang: str = "", slow: bool = False) -> None:
     """Offline speech on macOS: the ``say`` command (no SAPI/comtypes).
 
@@ -263,7 +275,7 @@ def _speak_darwin(text: str, lang: str = "", slow: bool = False) -> None:
         cmd += ["-v", voice]
     if slow:
         cmd += ["-r", "120"]
-    cmd.append(text)
+    cmd += _guarded_text_argv(text)
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
     _current["proc"] = proc
@@ -320,7 +332,7 @@ def _speak_linux(text: str, lang: str = "", slow: bool = False) -> str | None:
             cmd += ["-v", voice]
         # espeak -s is words-per-minute (default 175); slow halves it.
         cmd += ["-s", "110" if slow else "175"]
-        cmd.append(text)
+        cmd += _guarded_text_argv(text)
         if _run(cmd):
             return exe.rsplit("/", 1)[-1]
     try:
@@ -332,7 +344,11 @@ def _speak_linux(text: str, lang: str = "", slow: bool = False) -> str | None:
         tag = (lang or "").strip()
         if tag and tag.lower() not in ("auto", "autodetect"):
             cmd += ["-l", tag.replace("_", "-")]
-        cmd.append(text)
+        if slow:
+            # spd-say -r is -100..100; slower listening was silently
+            # ignored on this fallback engine.
+            cmd += ["-r", "-50"]
+        cmd += _guarded_text_argv(text)
         if _run(cmd):
             return "spd-say"
     return None

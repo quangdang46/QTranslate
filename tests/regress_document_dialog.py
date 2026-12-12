@@ -40,6 +40,7 @@ def ck(name, cond, detail=""):
 from qtranslate import config as _CFG                    # noqa: E402
 _CFG.DEFAULT_PATH = os.path.join(tempfile.mkdtemp(prefix="qt-docdlg-"),
                                  "Options.json")
+_CFG.save({"Ocr": {"CloudUploadConsent": True}})  # #36 opt-in
 
 try:
     from PySide6.QtWidgets import QApplication

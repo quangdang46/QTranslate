@@ -1,17 +1,19 @@
 """GoogleOCRService -- port of plugins/google-services.
 
-POST ``vision.googleapis.com/v1/images:annotate?key=<visionApiKey>``
+POST ``vision.googleapis.com/v1/images:annotate`` with the key in
+the ``x-goog-api-key`` header (never the ``?key=`` query, which
+leaks into logs/proxies/crash reports)
 with a TEXT_DETECTION feature (+ languageHints for non-AUTO), then
 read ``responses[0].fullTextAnnotation``: ``text`` plus the detected
 language from ``pages[0].property.detectedLanguages[0]``.
 
-Registered only when ``General.GoogleVisionApiKey`` is configured --
+Registered only when a Google Vision API key is configured
+(secrets.json ``google.visionApiKey``) --
 the Kotlin plugin likewise excludes the OCR service while the secret
 is blank.
 """
 import base64
 import json
-import urllib.parse
 import urllib.request
 
 from qtranslate import common
@@ -20,10 +22,14 @@ ENDPOINT = "https://vision.googleapis.com/v1/images:annotate"
 
 
 def vision_api_key() -> str:
+    """Secrets store first (``google.visionApiKey``), legacy
+    ``General.GoogleVisionApiKey`` only as a pre-migration fallback."""
     try:
         from qtranslate import config as _C
-        return str((_C.load() or {}).get("General", {})
-                   .get("GoogleVisionApiKey", "") or "")
+        from qtranslate import secrets as _S
+        legacy = str((_C.load() or {}).get("General", {})
+                     .get("GoogleVisionApiKey", "") or "")
+        return _S.stored_or_legacy(_S.GOOGLE_VISION_API_KEY, legacy)
     except Exception:
         return ""
 
@@ -72,8 +78,9 @@ def extract_text(image_bytes: bytes, lang: str = "",
         img_req["imageContext"] = {"languageHints": [hint]}
     body = json.dumps({"requests": [img_req]}).encode()
     req = urllib.request.Request(
-        ENDPOINT + "?key=" + urllib.parse.quote(key), data=body,
-        headers={"Content-Type": "application/json"})
+        ENDPOINT, data=body,
+        headers={"Content-Type": "application/json",
+                 "x-goog-api-key": key})
     with common.http_open(req) as r:
         obj = json.loads(r.read().decode("utf-8"))
     responses = obj.get("responses") or []

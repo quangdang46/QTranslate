@@ -778,7 +778,8 @@ class FallbackRouter:
         """A provider worth spending budget on: registered and not skippable."""
         return name in self.callables and not self.health.get(name).skippable
 
-    def _exhausted(self, requested: str | None, failures: list, budget) -> bool:
+    def _exhausted(self, requested: str | None, failures: list, budget,
+                   sequence=None) -> bool:
         """True when no further provider could be tried, so nothing fell back.
 
         Mirrors the loop's own exit conditions: a live budget, the
@@ -795,7 +796,8 @@ class FallbackRouter:
                     return True
             else:
                 break
-        remaining = [n for n in self._sequence(requested)
+        remaining = [n for n in (sequence if sequence is not None
+                                 else self._sequence(requested))
                      if n not in {f.provider for f in failures}]
         return not remaining
 
@@ -810,21 +812,30 @@ class FallbackRouter:
                        if n != requested and self._alive(n)]
 
     def route(self, text, src, tgt, requested: str | None = None, *,
-              on_event=None, budget: Budget | None = None) -> RouteResult:
+              on_event=None, budget: Budget | None = None,
+              sequence=None, text_for=None) -> RouteResult:
+        """``sequence``/``text_for`` (issue #36): a caller that knows
+        per-provider text limits may reorder the chain (full-text
+        providers first) and shape the text per provider (truncate to
+        that provider's limit) instead of one cut for everyone. The
+        default keeps the historical identical-request behaviour."""
         budget = budget or Budget.start(self.policy.total_budget)
         failures: list[Failure] = []
         network_streak = 0
         attempts = 0
+        seq = list(sequence) if sequence is not None \
+            else self._sequence(requested)
 
-        for name in self._sequence(requested):
+        for name in seq:
             if failures and budget.expired():
                 if on_event is not None:
                     on_event(f"budget exhausted before {name}")
                 break
             fn = self.callables[name]
+            send = text_for(name) if text_for is not None else text
 
-            def _call(_fn=fn):
-                return _fn(text, src, tgt)
+            def _call(_fn=fn, _send=send):
+                return _fn(_send, src, tgt)
 
             outcome = self._run_provider(_call, name, budget, on_event)
             if isinstance(outcome, Success) and self._usable(outcome.value):
@@ -854,7 +865,7 @@ class FallbackRouter:
             # §7: a failure is only "fell back" if another provider is actually
             # tried after it. Look ahead rather than assume the loop continues,
             # because the budget and NO_FALLBACK paths both end it here.
-            if not self._exhausted(requested, failures, budget):
+            if not self._exhausted(requested, failures, budget, seq):
                 failures[-1] = dataclasses.replace(failures[-1], fell_back=True)
 
             if outcome.kind in NETWORK_LEVEL:
@@ -964,6 +975,51 @@ def normalize_request(text, src, tgt, *, remove_line_breaks=False,
     return text, src, tgt
 
 
+# Per-provider input limits, measured from the provider modules
+# themselves (issue #36): the silent cuts that used to hide behind the
+# router's single 5000-char cap. ``None`` = the provider chunks
+# internally, so no prefix is lost (MyMemory segments at 500 bytes).
+# A provider absent from the table gets the router's ``max_chars``
+# (5000) -- unknown providers keep the historical conservative cap.
+# DeepL stays 5000: its web path chunks, but the official-API path
+# (taken first when a key is configured) cuts at 5000 and succeeds,
+# so claiming "unlimited" would re-hide exactly this truncation.
+PROVIDER_TEXT_LIMITS = {
+    "google": 5000,        # limit_source default
+    "deepl": 5000,         # official API limit_source; see above
+    "yandex": 10000,       # YandexModel limit_source(..., 10000)
+    "baidu": 5000,
+    "naver": 5000,
+    "youdao": 5000,
+    "bing": 1000,          # session.bing_translate text[:1000]
+    "microsoft": 1000,     # limit_source(text, 1000)
+    "promt": 1000,         # limit_source(..., 1000)
+    "babylon": 5000,
+    "mymemory": None,      # _segments(): lossless 500-byte segments
+    "libretranslate": 50000,  # batch character cap; single POST uncut
+    "yandex-web": 5000,    # raises above MAX_TEXT_LENGTH
+}
+
+
+def provider_text_limit(name, callables=None, overrides=None,
+                        default=5000):
+    """The input-char limit for ``name``; None means "chunks, no cut".
+
+    Precedence: explicit ``overrides`` > a ``text_limit``/``max_chars``
+    attribute on the callable (extensions/tests) > the measured table
+    > ``default``."""
+    if overrides and name in overrides:
+        return overrides[name]
+    fn = (callables or {}).get(name)
+    for attr in ("text_limit", "max_chars"):
+        v = getattr(fn, attr, None)
+        if v is not None:
+            return v
+    if name in PROVIDER_TEXT_LIMITS:
+        return PROVIDER_TEXT_LIMITS[name]
+    return default
+
+
 class ProviderRouter:
     """Route a translate request across app.py's service callables.
 
@@ -975,7 +1031,7 @@ class ProviderRouter:
 
     def __init__(self, callables: dict, *, order=None, health=None,
                  policy: RetryPolicy | None = None, remove_line_breaks=False,
-                 max_chars=5000, logger=None):
+                 max_chars=5000, logger=None, text_limits=None):
         if policy is None:
             # Production default: cap each provider at ~60% of the route
             # budget so one dead endpoint cannot starve the fallbacks
@@ -989,6 +1045,12 @@ class ProviderRouter:
         self.remove_line_breaks = remove_line_breaks
         self.max_chars = max_chars
         self.logger = logger
+        self.text_limits = dict(text_limits or {})
+
+    def _limit_for(self, name):
+        return provider_text_limit(
+            name, self.router.callables, self.text_limits,
+            default=self.max_chars or None)
 
     @property
     def health(self) -> HealthTracker:
@@ -1017,26 +1079,72 @@ class ProviderRouter:
             cfg.get("Advanced", {}).get("RemoveLineBreaks",
                                         self.remove_line_breaks))
 
+        # Shaping (strip/RemoveLineBreaks) once, up front -- but NOT the
+        # old single 5000-char cut (issue #36): limits differ per
+        # provider (bing/promt 1000, yandex 10000, mymemory chunks), so
+        # the cut is applied per provider in text_for below, providers
+        # that can take the FULL text are tried before ones that would
+        # truncate it, and a truncated answer is flagged on the Result
+        # instead of silently translating a prefix.
         text, src, tgt = normalize_request(
             text, src, tgt, remove_line_breaks=remove_line_breaks,
-            max_chars=self.max_chars)
+            max_chars=0)
         if not text:
             return Result("", "", service or "", attempts=0,
                           note="empty request")
+        total = len(text)
+        sequence = self.router._sequence(service or None)
+
+        def fits(name):
+            lim = self._limit_for(name)
+            return lim is None or total <= lim
+
+        if sequence and not fits(sequence[0]) \
+                and any(fits(n) for n in sequence[1:]):
+            # The requested provider would cut the input while a
+            # fallback can take it whole: full-text providers first
+            # (stable order), truncating ones remain as later fallback.
+            sequence = ([n for n in sequence if fits(n)]
+                        + [n for n in sequence if not fits(n)])
+            if on_event is not None:
+                on_event("input %d chars exceeds %s limit; trying "
+                         "full-text provider %s first"
+                         % (total, service, sequence[0]))
+
+        def text_for(name):
+            lim = self._limit_for(name)
+            return text if lim is None else text[:lim]
 
         route = self.router.route(text, src, tgt, service or None,
-                                  on_event=on_event)
+                                  on_event=on_event, sequence=sequence,
+                                  text_for=text_for)
         if route.ok:
+            lim = self._limit_for(route.provider_used)
+            truncated = lim is not None and total > lim
+            note = route.note
+            if truncated:
+                msg = ("partial: input truncated to %d of %d chars "
+                       "(%s limit); only the beginning was translated"
+                       % (lim, total, route.provider_used))
+                note = ("%s; %s" % (note, msg)) if note else msg
             phon = ""
             if phonetics_sink is not None:
                 phon = phonetics_sink[0] or ""
             return Result(route.provider_used, route.text,
                           route.requested, route.failures, route.attempts,
-                          route.note, phonetics=phon)
+                          note, phonetics=phon, truncated=truncated)
         # A failed route carries its own diagnostic note; the UI surfaces the
         # native "no data" string for the text and this note for the reason.
+        # truncated still reports whether every provider tried would
+        # have cut the input (no full-text provider was available).
+        truncated = bool(sequence) and not any(fits(n) for n in sequence)
+        note = route.note
+        if truncated:
+            msg = ("input %d chars exceeds every available provider's "
+                   "limit" % total)
+            note = ("%s; %s" % (note, msg)) if note else msg
         return Result("", "", route.requested, route.failures, route.attempts,
-                      route.note)
+                      note, truncated=truncated)
 
     def translate_with_backtranslation(self, service, text, src, tgt, *,
                                        back_translate=False, config=None,
@@ -1056,11 +1164,21 @@ class ProviderRouter:
             back_fn = self.router.callables.get(primary.provider_used)
             if back_fn is None:
                 return primary
-            back = back_fn(primary.text[:self.max_chars or 5000], tgt, src)
+            lim = self._limit_for(primary.provider_used)
+            send = primary.text if lim is None else primary.text[:lim]
+            back = back_fn(send, tgt, src)
             if back and not back.startswith("No data"):
                 combined = (primary.text + "\n\n--- back-translation ---\n"
                             + back)
-                return dataclasses.replace(primary, text=combined)
+                cut = lim is not None and len(primary.text) > lim
+                note = primary.note
+                if cut:
+                    msg = ("partial: back-translation input truncated "
+                           "to %d of %d chars" % (lim, len(primary.text)))
+                    note = ("%s; %s" % (note, msg)) if note else msg
+                return dataclasses.replace(
+                    primary, text=combined, note=note,
+                    truncated=primary.truncated or cut)
         except Exception as exc:
             failure = Failure(provider=primary.provider_used or "back-translation",
                               kind=classify(exc),

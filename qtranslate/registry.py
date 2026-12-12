@@ -355,6 +355,71 @@ def auto_detect_code(service: str):
     return code
 
 
+# Plugin-port providers whose adapters take the canonical "auto"
+# themselves (they resolve it internally or the endpoint auto-detects):
+# LibreTranslate accepts source="auto" natively; MyMemory/Reverso/AI
+# run their own detect step on "auto"; Mozhi/Yandex-web pass it to an
+# auto-detecting endpoint. They have no native language table, so
+# ``auto_detect_code`` cannot derive this -- it is measured from each
+# adapter's own auto handling.
+_CANONICAL_AUTO_PROVIDERS = frozenset({
+    "mymemory", "libretranslate", "reverso", "mozhi",
+    "ai-translate", "yandex-web",
+})
+
+# Every spelling of "auto source" any provider uses, canonical first.
+# A request carrying one of these means auto-detect, whichever provider
+# it was originally shaped for -- it must never reach a DIFFERENT
+# provider verbatim (issue #36: engine rewrote src to the requested
+# provider's private code, then fallback handed e.g. youdao's "AUTO"
+# or Promt's "au" to Google/Yandex).
+_AUTO_SOURCE_CODES = frozenset({"auto", "AUTO", "auto-detect", "au"})
+
+# Single-entry detection cache for normalize_source: one route may try
+# several no-auto providers, and re-running the detect chain (network)
+# per attempt would burn the fallback budget on the same answer.
+_detect_cache = [None, None]  # [text, lang]
+
+
+def _detect_cached(text):
+    if _detect_cache[0] == text and _detect_cache[1]:
+        return _detect_cache[1]
+    lang = detect_language(text)
+    _detect_cache[0] = text
+    _detect_cache[1] = lang
+    return lang
+
+
+def normalize_source(service: str, src, text=None):
+    """The source code ONE provider attempt should receive.
+
+    Concrete sources pass through unchanged. An auto source (canonical
+    ``"auto"`` or any provider's private spelling of it) is re-shaped
+    for THIS provider: its own slot-1 code (Microsoft "auto-detect",
+    youdao "AUTO", Promt "au", Google/DeepL/Naver "auto"), canonical
+    ``"auto"`` for the plugin providers that resolve it themselves,
+    and a detected concrete language for providers with no auto slot
+    (Yandex/Baidu/Babylon, unknown/extension providers). When
+    detection cannot name a language the canonical ``"auto"`` is
+    passed -- never another provider's private code.
+    """
+    if not isinstance(src, str) or src not in _AUTO_SOURCE_CODES:
+        return src
+    code = auto_detect_code(service)
+    if code:
+        return code
+    if service in _CANONICAL_AUTO_PROVIDERS:
+        return "auto"
+    if text:
+        try:
+            lang = _detect_cached(text)
+        except Exception:
+            lang = None
+        if lang and lang != "auto":
+            return lang
+    return "auto"
+
+
 def detectors() -> tuple:
     """Canonical detect chain: one zero-arg-text callable per provider.
 
@@ -380,19 +445,58 @@ def detectors() -> tuple:
     )
 
 
-def detect_language(text):
+def _detect_one(fn, text, left):
+    """One detector under the remaining budget; None on error/timeout."""
+    import threading
+    box = {}
+
+    def work():
+        try:
+            from qtranslate import session as _S
+            with _S.deadline_scope(left):
+                box["lang"] = fn(text)
+        except Exception:
+            box["lang"] = None
+
+    t = threading.Thread(target=work, daemon=True,
+                         name="qt-detect")
+    t.start()
+    t.join(left)
+    return box.get("lang") if not t.is_alive() else None
+
+
+DETECT_BUDGET_SECONDS = 8.0
+
+
+def detect_language(text, budget=DETECT_BUDGET_SECONDS):
     """Port of FUN_00460354 detect-retry loop: providers in order.
 
     Moved verbatim from ``app.detect_language`` (Phase 2 slice).
     detect() across providers returns mixed types (DeepL/Yandex return
     lang indices like the native languageFromCode; Naver/Baidu return
     code strings), so everything is normalized to a code string here.
-    """
+
+    Issue #36: the whole chain is time-boxed to ``budget`` seconds
+    total (was: six sequential network calls, each with its own
+    timeout + retries -- a dead first detector could stall a
+    translation for a minute). Each detector runs on a daemon thread
+    joined for the remaining budget (abandoned on expiry, like the
+    router's per-provider cap) inside a session deadline scope, so
+    its HTTP retries/Retry-After sleeps are capped by the same budget.
+    ``budget=None`` restores the unbounded chain."""
+    import time as _time
+    deadline = None if budget is None else _time.monotonic() + budget
     for fn in detectors():
-        try:
-            lang = fn(text[:500])
-        except Exception:
-            continue
+        if deadline is None:
+            try:
+                lang = fn(text[:500])
+            except Exception:
+                continue
+        else:
+            left = deadline - _time.monotonic()
+            if left <= 0:
+                break
+            lang = _detect_one(fn, text[:500], left)
         # A detector must answer with a CODE string. Anything else (an index,
         # a number) is a vocabulary leak: it would reach the provider
         # adapter as that provider's own index, which names a different
@@ -534,6 +638,30 @@ def _google_for_call(t, sl, tl, _sink, _base=None):
     return _t_google(t, sl, tl, _sink=_sink)
 
 
+def _normalized_callable(name, fn):
+    """Wrap a provider callable with per-attempt source shaping.
+
+    The router hands every attempt the same request source; the
+    request carries canonical "auto", so each attempt must re-shape
+    it for ITS provider (``normalize_source``) at call time -- shaping
+    once for the requested provider is what leaked private codes
+    ("AUTO"/"au"/"auto-detect") into fallback providers. Wrapping
+    here, at the registry seam that knows each provider's table,
+    keeps the generic router provider-agnostic. Attributes ride
+    across (``functools.wraps`` copies ``__dict__``: batch caps,
+    text limits) and ``_qt_original`` keeps the wrapped callable
+    identifiable for the Google-sink clone below.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def _call(text, src, tgt, *args, **kwargs):
+        return fn(text, normalize_source(name, src, text), tgt,
+                  *args, **kwargs)
+    _call._qt_original = fn
+    return _call
+
+
 def build_router(sink=None):
     """A ``ProviderRouter`` over the canonical tables, ServicesOrder order.
 
@@ -551,7 +679,9 @@ def build_router(sink=None):
         _ROUTER_SINGLETON = None
     if _ROUTER_SINGLETON is None:
         _ROUTER_SINGLETON = ProviderRouter(
-            dict(TRANSLATORS), order=router_order())
+            {name: _normalized_callable(name, fn)
+             for name, fn in TRANSLATORS.items()},
+            order=router_order())
     if sink is None:
         return _ROUTER_SINGLETON
     # Per-call clone: same callables except google fills this call's sink;
@@ -565,9 +695,11 @@ def build_router(sink=None):
         # Only fill the per-call sink for the canonical Google callable. An
         # extension that overrides "google" must not be silently reverted to
         # the built-in just because the call carries a phonetics sink.
-        if callables.get("google") is _t_google:
+        _google_fn = callables.get("google")
+        if getattr(_google_fn, "_qt_original", _google_fn) is _t_google:
             def _g(t, sl, tl, _s=sink):
-                return _google_for_call(t, sl, tl, _s)
+                return _google_for_call(
+                    t, normalize_source("google", sl, t), tl, _s)
             callables["google"] = _g
         return ProviderRouter(
             callables, order=list(_ROUTER_SINGLETON.router.order),

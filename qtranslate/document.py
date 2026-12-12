@@ -24,6 +24,64 @@ FORMATS = {
 }
 PDF_MODES = ("text_only", "layout_aware")
 SEGMENT_TIMEOUT = 30.0
+# Issue #36: a segment longer than the provider's limit used to be
+# silently truncated to a prefix by the router/provider. Segments are
+# now chunked under the limit (sentence boundaries first) and the
+# chunk translations reassembled, so no part of a document is dropped.
+DEFAULT_SEGMENT_LIMIT = 5000
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…。！？])\s+")
+
+
+def split_segment(text, limit=DEFAULT_SEGMENT_LIMIT):
+    """Split ``text`` into chunks of at most ``limit`` chars.
+
+    Sentence boundaries first, then whitespace, then a hard cut for a
+    single over-limit token. Lossless: ``"".join(chunks) == text``
+    (separators stay at the end of the preceding chunk), so joining
+    the per-chunk translations preserves the segment's structure."""
+    text = text or ""
+    if not limit or len(text) <= limit:
+        return [text]
+    # Sentence pieces, each keeping its trailing whitespace.
+    pieces = []
+    pos = 0
+    for m in _SENTENCE_END.finditer(text):
+        pieces.append(text[pos:m.end()])
+        pos = m.end()
+    pieces.append(text[pos:])
+    chunks = []
+    cur = ""
+    for piece in pieces:
+        while len(piece) > limit:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            cut = piece.rfind(" ", 0, limit)
+            cut = cut + 1 if cut > limit // 2 else limit
+            chunks.append(piece[:cut])
+            piece = piece[cut:]
+        if cur and len(cur) + len(piece) > limit:
+            chunks.append(cur)
+            cur = piece
+        else:
+            cur += piece
+    if cur:
+        chunks.append(cur)
+    return chunks or [text]
+
+
+def _translator_limit(translator):
+    """The per-request char limit a translator declares, else the
+    conservative provider default (most providers cut at 5000)."""
+    for attr in ("text_limit", "max_chars", "segment_limit"):
+        v = getattr(translator, attr, None)
+        if v:
+            try:
+                return int(v)
+            except Exception:
+                pass
+    return DEFAULT_SEGMENT_LIMIT
 
 SRT_TS = re.compile(
     r"\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}")
@@ -80,10 +138,32 @@ def _bounded_call(fn, timeout=SEGMENT_TIMEOUT):
         ex.shutdown(wait=False, cancel_futures=True)
 
 
-def _translate_segment(text, translator, sl, tl):
+def _translate_segment(text, translator, sl, tl, report=None):
     """translateSegment: one segment through the translator callable
-    with the 30s TRANSLATION_TIMEOUT_MS."""
-    return _bounded_call(lambda: translator(text, sl, tl))
+    with the 30s TRANSLATION_TIMEOUT_MS.
+
+    Over-limit segments are chunked at sentence boundaries under the
+    translator's limit and reassembled (issue #36) instead of being
+    truncated to a prefix downstream. Each chunk gets its own 30s
+    bound, like upstream's per-batch timeout."""
+    chunks = split_segment(text, _translator_limit(translator))
+    if report is not None:
+        report["segments"] = report.get("segments", 0) + 1
+        report["chunks"] = report.get("chunks", 0) + len(chunks)
+        if len(chunks) > 1:
+            report["chunked_segments"] = \
+                report.get("chunked_segments", 0) + 1
+    if len(chunks) == 1:
+        return _bounded_call(lambda: translator(text, sl, tl))
+    out = []
+    for chunk in chunks:
+        if not chunk.strip():
+            out.append(chunk)
+            continue
+        out.append(_checked(
+            _bounded_call(lambda c=chunk: translator(c, sl, tl)),
+            chunk))
+    return "".join(out)
 
 
 def _progress(cb, done, total, current=""):
@@ -122,9 +202,10 @@ class _SegmentRunner:
     else keeps the sequential per-segment path with the 30s timeout.
     """
 
-    def __init__(self, translator, sl, tl):
+    def __init__(self, translator, sl, tl, report=None):
         self.fn = translator
         self.sl, self.tl = sl, tl
+        self.report = report
         self.batch = getattr(translator, "translate_batch", None)
         caps = getattr(translator, "batch_caps", None) or {}
         self.max_size = int(caps.get("max_batch_size", 50) or 50)
@@ -133,7 +214,8 @@ class _SegmentRunner:
 
     def _one(self, text):
         return _checked(_translate_segment(text, self.fn, self.sl,
-                                           self.tl), text)
+                                           self.tl,
+                                           report=self.report), text)
 
     def _pack(self, pack):
         """translateBatch: one packed request under the same 30s
@@ -150,6 +232,29 @@ class _SegmentRunner:
         return [_checked(r, t) for r, t in zip(res, texts)]
 
     def _run_batch(self, texts):
+        # Chunk over-limit segments first (issue #36): a batch pack
+        # cap does not stop a single huge segment being truncated by
+        # the provider, so split at sentence boundaries under the
+        # batch character cap and reassemble per original segment.
+        expanded = []          # (segment index, chunk)
+        for idx, t in enumerate(texts):
+            chunks = split_segment(t or "", self.max_chars)
+            if self.report is not None:
+                self.report["segments"] = \
+                    self.report.get("segments", 0) + 1
+                self.report["chunks"] = \
+                    self.report.get("chunks", 0) + len(chunks)
+                if len(chunks) > 1:
+                    self.report["chunked_segments"] = \
+                        self.report.get("chunked_segments", 0) + 1
+            expanded.extend((idx, c) for c in chunks)
+        flat = self._run_batch_flat([c for _i, c in expanded])
+        out = [""] * len(texts)
+        for (idx, _c), res in zip(expanded, flat):
+            out[idx] += res
+        return out
+
+    def _run_batch_flat(self, texts):
         out, pack, chars = [], [], 0
         for t in texts:
             n = len(t or "")
@@ -205,12 +310,12 @@ def _render_lines(lines, ending, trailing):
 # -- text -----------------------------------------------------------------
 
 def _translate_text(path, out, translator, sl, tl, on_progress,
-                    is_cancelled=None):
+                    is_cancelled=None, report=None):
     original = open(path, encoding="utf-8", newline="").read()
     lines, ending, trailing = _parse_lines(original)
     idxs = [i for i, l in enumerate(lines) if l.strip()]
     total = len(idxs)
-    runner = _SegmentRunner(translator, sl, tl)
+    runner = _SegmentRunner(translator, sl, tl, report=report)
     runner.run_indexed(
         idxs,
         lambda i: lines[i],
@@ -242,7 +347,7 @@ def _restore(text, tokens):
 
 
 def _translate_subtitle(path, out, ts_re, translator, sl, tl,
-                        on_progress, is_cancelled=None):
+                        on_progress, is_cancelled=None, report=None):
     original = open(path, encoding="utf-8", newline="").read()
     lines, ending, trailing = _parse_lines(original)
     targets = []
@@ -267,7 +372,7 @@ def _translate_subtitle(path, out, ts_re, translator, sl, tl,
         stripped, tokens = cache[i]
         lines[i] = _restore(v, tokens)
 
-    runner = _SegmentRunner(translator, sl, tl)
+    runner = _SegmentRunner(translator, sl, tl, report=report)
     runner.run_indexed(
         targets, get, set_, on_progress, is_cancelled)
     with open(out, "w", encoding="utf-8", newline="") as f:
@@ -333,12 +438,12 @@ def _replace_paragraph_text(p, translated):
 
 
 def _translate_docx(path, out, translator, sl, tl, on_progress,
-                    is_cancelled=None):
+                    is_cancelled=None, report=None):
     from docx import Document
     doc = Document(path)
     paras = [p for p in _docx_paragraphs(doc) if _p_text(p).strip()]
     total = len(paras)
-    runner = _SegmentRunner(translator, sl, tl)
+    runner = _SegmentRunner(translator, sl, tl, report=report)
     runner.run_indexed(
         paras,
         _p_text,
@@ -349,17 +454,48 @@ def _translate_docx(path, out, translator, sl, tl, on_progress,
 
 # -- pdf --------------------------------------------------------------------
 
-def _pdf_pages_text(path):
-    """PDFTextStripper(sortByPosition=True) per page, trimEnd each."""
+def _pdf_pages_text(path, report=None):
+    """PDFTextStripper(sortByPosition=True) per page, trimEnd each.
+
+    A page whose extraction raises is counted in ``report``
+    (``failed_pages``/``partial``) instead of silently becoming a
+    blank page in the output (issue #36)."""
     from pypdf import PdfReader
     reader = PdfReader(path)
     pages = []
-    for page in reader.pages:
+    for i, page in enumerate(reader.pages):
         try:
             pages.append((page.extract_text() or "").rstrip())
         except Exception:
             pages.append("")
+            if report is not None:
+                report.setdefault("failed_pages", []).append(i)
+                report["partial"] = True
+    if report is not None:
+        report["pages"] = len(pages)
     return pages, reader
+
+
+def partial_summary(report):
+    """One-line human summary of a partial document run, or "".
+
+    Shared by the dialog status line and tests so a partial result
+    is reported the same way everywhere."""
+    if not report:
+        return ""
+    bits = []
+    for key, label in (("failed_pages", "page(s) could not be read"),
+                       ("failed_blocks", "block(s) left untranslated"),
+                       ("clipped_blocks", "block(s) clipped to fit"),
+                       ("render_failed_pages",
+                        "page(s) rendered without background")):
+        v = report.get(key)
+        n = len(v) if isinstance(v, (list, tuple)) else (v or 0)
+        if n:
+            bits.append("%d %s" % (n, label))
+    if not bits:
+        return ""
+    return "Partial result: " + "; ".join(bits) + "."
 
 
 def _pdf_page_has_images(page) -> bool:
@@ -398,6 +534,11 @@ def _ocr_error_message(detail, page_no):
     """Honest DocumentTranslationError for a failed OCR run: name
     what is missing (rate-limit / tesseract / unreachable) instead
     of claiming the page was read."""
+    if "consent" in detail.lower():
+        return ("Cloud OCR consent not given for page %d: the page "
+                "image was not uploaded. Allow cloud OCR when "
+                "prompted, or install tesseract for offline OCR."
+                % page_no)
     if "429" in detail:
         return ("OCR service rate-limited (HTTP 429) on page %d. "
                 "Wait a minute or set your own OCR API key in "
@@ -413,7 +554,8 @@ def _ocr_error_message(detail, page_no):
 
 
 def _ocr_blank_pages(path, pages, reader, sl, ocr_api_key, ocr_lang,
-                     on_progress, is_cancelled=None):
+                     on_progress, is_cancelled=None,
+                     cloud_consent=None, report=None):
     """Per-page OCR fallback for scanned pages (text-only mode).
 
     Only pages with no extractable text AND embedded images are
@@ -447,12 +589,19 @@ def _ocr_blank_pages(path, pages, reader, sl, ocr_api_key, ocr_lang,
                 "OCR needs pypdfium2 and Pillow to render the "
                 "scanned page (%s)." % e)
         try:
-            text = ocr_text(png, api_key=ocr_api_key, lang=lang)
+            kw = {} if cloud_consent is None else {
+                "cloud_consent": cloud_consent}
+            text = ocr_text(png, api_key=ocr_api_key, lang=lang, **kw)
         except RuntimeError as e:
             raise DocumentTranslationError(
                 _ocr_error_message(str(e), i + 1))
         if text and text.strip():
             pages[i] = text.strip()
+        elif report is not None:
+            # OCR ran but read nothing: the page stays blank in the
+            # output -- counted, not silently dropped (issue #36).
+            report.setdefault("failed_pages", []).append(i)
+            report["partial"] = True
         _progress(on_progress, n + 1, len(blank),
                   "OCR page %d/%d…" % (i + 1, total))
 
@@ -461,15 +610,17 @@ def _translate_pdf_text_only(path, out, translator, sl, tl,
                              on_progress, is_cancelled=None,
                              ocr_fallback=False,
                              ocr_api_key="helloworld",
-                             ocr_lang="eng"):
-    pages, reader = _pdf_pages_text(path)
+                             ocr_lang="eng", report=None,
+                             cloud_consent=None):
+    pages, reader = _pdf_pages_text(path, report=report)
     if ocr_fallback:
         _ocr_blank_pages(path, pages, reader, sl, ocr_api_key,
-                         ocr_lang, on_progress, is_cancelled)
+                         ocr_lang, on_progress, is_cancelled,
+                         cloud_consent=cloud_consent, report=report)
     _require_pdf_text(pages, _pdf_has_images(reader))
     idxs = [i for i, p in enumerate(pages) if p.strip()]
     total = len(idxs)
-    runner = _SegmentRunner(translator, sl, tl)
+    runner = _SegmentRunner(translator, sl, tl, report=report)
     runner.run_indexed(
         idxs,
         lambda i: pages[i],
@@ -485,7 +636,8 @@ def translate_document(input_path, output_path, sl, tl,
                        translator, fmt=None, pdf_mode="text_only",
                        on_progress=None, is_cancelled=None,
                        ocr_fallback=False, ocr_api_key="helloworld",
-                       ocr_lang="eng"):
+                       ocr_lang="eng", report=None,
+                       cloud_consent=None):
     """DocumentTranslationUseCase.invoke.
 
     ``translator`` is a ``fn(text, sl_code, tl_code) -> str`` callable
@@ -497,8 +649,11 @@ def translate_document(input_path, output_path, sl, tl,
     its honest refusal unless the caller opts in. Layout-aware mode
     keeps refusing scanned PDFs -- the dialog falls back to
     text-only + OCR there, because a scanned page has no text blocks
-    to overlay.
-    """
+    to overlay. ``report`` (issue #36), when given, is filled with
+    segment/chunk counts and any partial-result counts (failed pages
+    or blocks, clipped blocks); ``partial_summary(report)`` renders
+    it for the user. ``cloud_consent`` gates the OCR cloud upload
+    (None = the persisted opt-in flag)."""
     if tl in (None, "", "auto", "AUTO"):
         raise DocumentTranslationError(
             "Target language cannot be Auto Detect.")
@@ -530,7 +685,8 @@ def translate_document(input_path, output_path, sl, tl,
                                dir=out_dir)
     os.close(fd)
     try:
-        kw = dict(on_progress=on_progress, is_cancelled=is_cancelled)
+        kw = dict(on_progress=on_progress, is_cancelled=is_cancelled,
+                  report=report)
         if fmt == "docx":
             _translate_docx(input_path, tmp, translator, sl, tl, **kw)
         elif fmt == "pdf":
@@ -545,7 +701,7 @@ def translate_document(input_path, output_path, sl, tl,
                 _translate_pdf_text_only(input_path, tmp, translator,
                                          sl, tl, ocr_fallback=ocr_fallback,
                                          ocr_api_key=ocr_api_key,
-                                         ocr_lang=ocr_lang, **kw)
+                                         ocr_lang=ocr_lang, cloud_consent=cloud_consent, **kw)
         elif fmt == "text":
             _translate_text(input_path, tmp, translator, sl, tl, **kw)
         elif fmt == "srt":
@@ -555,6 +711,10 @@ def translate_document(input_path, output_path, sl, tl,
             _translate_subtitle(input_path, tmp, VTT_TS, translator,
                                 sl, tl, **kw)
         os.replace(tmp, output_path)
+        if report is not None:
+            report["partial"] = bool(
+                report.get("partial") or partial_summary(report))
+            report["summary"] = partial_summary(report)
         return output_path
     except Exception:
         try:

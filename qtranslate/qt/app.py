@@ -1953,10 +1953,12 @@ class QtApp:
                 return
             key, code = self._ocr_settings()
             try:
-                from qtranslate.services.ocr import (ocr_language,
-                                                     ocr_text)
+                from qtranslate.services.ocr import (
+                    ensure_cloud_consent, ocr_language, ocr_text)
+                consent = ensure_cloud_consent(self.win, key)
                 text = ocr_text(data, api_key=key,
-                                lang=ocr_language(code))
+                                lang=ocr_language(code),
+                                cloud_consent=consent)
             except Exception:
                 return
             if text:
@@ -2005,8 +2007,19 @@ class QtApp:
             cfg = self._core()[0].load()
         except Exception:
             cfg = {}
-        key = (cfg.get("Advanced", {}) or {}).get(
-            "OcrApiKey", "") or "helloworld"
+        # Secrets store first (ocr.apiKey); the legacy Advanced.OcrApiKey
+        # slot is migrated/blanked by config.load and read only as a
+        # pre-migration fallback. document_dialog shares this via
+        # app._ocr_settings, so it needs no key logic of its own.
+        try:
+            from qtranslate import secrets as _Sec
+            key = _Sec.stored_or_legacy(
+                _Sec.OCR_API_KEY,
+                (cfg.get("Advanced", {}) or {}).get("OcrApiKey", "")
+                or (cfg.get("Ocr", {}) or {}).get("OcrApiKey", ""))
+        except Exception:
+            key = (cfg.get("Advanced", {}) or {}).get("OcrApiKey", "")
+        key = key or "helloworld"
         index = (cfg.get("Ocr", {}) or {}).get("OcrLanguage", 17)
         try:
             from qtranslate.services.google_translate import SUPPORTED_LANGS
@@ -2044,18 +2057,27 @@ class QtApp:
         except Exception:
             self._ocr_image = None
         key, code = self._ocr_settings()
+        # Issue #36: explicit opt-in before any cloud upload (prompt
+        # on the UI thread, persisted); declining still allows
+        # offline OCR.
+        from qtranslate.services.ocr import ensure_cloud_consent
+        consent = ensure_cloud_consent(self.win, key)
 
         def work():
             # ocr.space is a network upload -- it must not hold the UI
             # thread (the OCR audit's Critical: the app froze for the
             # whole request). Result crosses back via _on_ui.
             try:
-                from qtranslate.services.ocr import (ocr_language,
-                                                     ocr_text)
+                from qtranslate.services import ocr as _ocr
                 # The service takes its OWN 3-letter codes (eng, vie,
                 # rus...), not Google's 2-letter ones.
-                text = ocr_text(data, api_key=key,
-                                lang=ocr_language(code))
+                text = _ocr.ocr_text(
+                    data, api_key=key,
+                    lang=_ocr.ocr_language(code),
+                    cloud_consent=consent)
+                if _ocr.last_warning:
+                    text = (text + "\n\n" + _ocr.last_warning) \
+                        if text else _ocr.last_warning
             except Exception as exc:            # noqa: BLE001
                 self._on_ui(lambda e=exc: (
                     self.win.render("[ocr error] %s" % e)
@@ -3211,6 +3233,13 @@ class QtApp:
             actual = getattr(res, "provider_used", "") or ""
             if not getattr(res, "ok", False) or not actual:
                 return
+            if getattr(res, "truncated", False):
+                # Issue #36: a prefix-only answer must say so.
+                self._status_message(
+                    "Partial translation — " + (res.note or
+                    "input was truncated to the provider limit"),
+                    "warning")
+                return
             if actual == self.service:
                 return
             msg = ("Translated by %s — %s failed, fell back."
@@ -3989,70 +4018,120 @@ class QtApp:
             pass
 
     def hotkey_speech_input(self):
-        """The offline SAPI recogniser, when it is available.
+        """Speech recognition off the UI thread, bounded + cancellable.
 
         Native's chain is mic -> FLAC -> Google's full-duplex speech
-        URL, and that API is retired, so the live path is
-        dead:native-unavailable (the RE artifact for it is
-        `qtranslate/speech_input.py`). The offline fallback is the
-        Windows SAPI shared recogniser, which needs comtypes; without
-        it the app says so rather than failing silently.
+        URL (`qtranslate/speech_input.py`); that path needs a
+        user-configured ``speech.googleApiKey`` secret (no embedded
+        key) and a capture path the port does not implement, so the
+        live paths are the offline recognisers: macOS
+        `qtranslate.speech_macos` (SFSpeechRecognizer, TCC-gated) and
+        the Windows SAPI shared recogniser (comtypes).
 
-        On macOS the port's own path is `qtranslate.speech_macos`
-        (SFSpeechRecognizer + AVAudioEngine, TCC-gated). recognize()
-        blocks up to its timeout, so it runs on a worker and the result
-        is applied on the UI thread -- same pattern as _start_translation.
+        Both recognisers block, so neither runs on the UI thread:
+        ``speech_input.run_recognition`` runs them on a worker with a
+        timeout, and pressing the hotkey again while a run is active
+        cancels it (the late result is discarded). Results are
+        applied on the UI thread via ``_on_ui``.
         """
+        import threading
+
+        from qtranslate import speech_input
+
+        # Second press while listening = cancel the active run.
+        active = getattr(self, "_speech_cancel", None)
+        if active is not None and not active.is_set():
+            active.set()
+            self.win.render("[speech input cancelled]")
+            return
+        cancel = threading.Event()
+        self._speech_cancel = cancel
+
+        def finish(text, message):
+            def apply():
+                if getattr(self, "_speech_cancel", None) is cancel:
+                    self._speech_cancel = None
+                if cancel.is_set():
+                    return  # cancelled: discard the late result
+                if text:
+                    self.win.src.setPlainText(text)
+                elif message:
+                    self.win.render(message)
+            self._on_ui(apply)
+
+        def run(recognize, timeout_s):
+            """Worker body: bounded recognition, then UI-thread apply.
+            ``recognize`` returns (text, message-if-empty)."""
+            try:
+                text, message = speech_input.run_recognition(
+                    recognize, timeout_s=timeout_s, cancel_event=cancel)
+            except speech_input.RecognitionCancelled:
+                finish("", None)
+            except TimeoutError:
+                finish("", "[speech input timed out -- no speech "
+                           "recognised]")
+            except Exception as exc:        # noqa: BLE001
+                finish("", "[speech input error] %s" % exc)
+            else:
+                finish(text, message)
+
         if sys.platform == "darwin":
             try:
                 from qtranslate import speech_macos
             except Exception:
                 speech_macos = None
             if speech_macos is not None and speech_macos.available():
-                import threading
+                def recognize_macos():
+                    text = speech_macos.recognize(timeout_s=10.0)
+                    return text, "[speech input] %s" % (
+                        speech_macos.last_reason() or "no speech")
 
-                def work():
-                    try:
-                        text = speech_macos.recognize(timeout_s=10.0)
-                        reason = speech_macos.last_reason()
-                    except Exception as exc:        # noqa: BLE001
-                        text, reason = "", "recognition-error: %s" % exc
-
-                    def apply():
-                        if text:
-                            self.win.src.setPlainText(text)
-                        else:
-                            self.win.render("[speech input] %s"
-                                            % (reason or "no speech"))
-                    self._on_ui(apply)
-
-                threading.Thread(target=work, daemon=True,
-                                 name="qtranslate-speech").start()
+                threading.Thread(
+                    target=run, args=(recognize_macos, 15.0), daemon=True,
+                    name="qtranslate-speech").start()
                 return
         try:
-            import comtypes.client  # type: ignore
+            import comtypes.client  # type: ignore  # noqa: F401
         except ImportError:
+            self._speech_cancel = None
             self.win.render("[speech input -- needs: pip install comtypes "
-                            "(offline SAPI) -- Google voice API key retired]")
+                            "(offline SAPI); Google speech needs a "
+                            "user-configured speech.googleApiKey secret]")
             return
-        try:
-            reco = comtypes.client.CreateObject("SAPI.SpSharedRecognizer")
-            context = reco.CreateRecoContext()
-            grammar = context.CreateGrammar()
-            grammar.DictationLoad("", 0)
-            grammar.DictationSetState(1)
-            grammar.DictationRegister("text", 2)
-            text = []
-            while True:
-                result = context.RecoState.GetResult(
-                    0xFFFFFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-                if result is not None and result.Hypothesis:
-                    text.append(result.Hypothesis)
-                    break
-            if text:
-                self.win.src.setPlainText(" ".join(text))
-        except Exception as exc:            # noqa: BLE001
-            self.win.render("[speech input error] %s" % exc)
+
+        def recognize_sapi():
+            # COM objects are created on this worker thread (the old
+            # code created them and blocked in GetResult on the UI
+            # thread, forever, with no timeout or cancel).
+            import comtypes
+            import comtypes.client
+            try:
+                comtypes.CoInitialize()
+            except Exception:
+                pass
+            try:
+                reco = comtypes.client.CreateObject(
+                    "SAPI.SpSharedRecognizer")
+                context = reco.CreateRecoContext()
+                grammar = context.CreateGrammar()
+                grammar.DictationLoad("", 0)
+                grammar.DictationSetState(1)
+                grammar.DictationRegister("text", 2)
+                while not cancel.is_set():
+                    result = context.RecoState.GetResult(
+                        0xFFFFFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                    if result is not None and result.Hypothesis:
+                        return str(result.Hypothesis), None
+                return "", None
+            finally:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
+
+        threading.Thread(target=run, args=(recognize_sapi, 15.0),
+                         daemon=True, name="qtranslate-speech").start()
+
 
     def hotkey_switch_mouse_mode(self):
         """Cycle the mouse mode, the way native's tray item does."""

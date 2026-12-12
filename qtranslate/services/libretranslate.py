@@ -5,9 +5,13 @@ Reference: .tmp/QTranslate/plugins/libretranslate-services
 POST ``{instance}/translate`` with ``{q, source, target, api_key}``.
 The Kotlin plugin defaults the instance to ``http://localhost:5000``
 and reads its URL/key from plugin settings; the port reads the same
-two values from ``General.LibreTranslateUrl`` /
-``General.LibreTranslateApiKey`` in Options.json (no dedicated UI
-yet -- set them by hand or through an extension).
+URL from ``General.LibreTranslateUrl`` in Options.json and the key
+from secrets.json ``libretranslate.apiKey`` (legacy
+``General.LibreTranslateApiKey`` is migrated there by config.load
+and read only as a fallback; no dedicated UI yet -- set the legacy
+key by hand once and it migrates). The key rides in the JSON body
+(``api_key``), not the URL: LibreTranslate's documented auth is the
+body field, and a body does not leak into URL logs.
 
 LibreTranslate accepts ``source="auto"`` natively, so -- unlike
 MyMemory -- an undetected source is passed through verbatim.
@@ -40,7 +44,13 @@ def _settings():
         general = {}
     url = (general.get("LibreTranslateUrl") or "").strip().rstrip("/") \
         or DEFAULT_INSTANCE_URL
-    key = (general.get("LibreTranslateApiKey") or "").strip()
+    try:
+        from qtranslate import secrets as _S
+        key = _S.stored_or_legacy(
+            _S.LIBRETRANSLATE_API_KEY,
+            (general.get("LibreTranslateApiKey") or "").strip()).strip()
+    except Exception:
+        key = (general.get("LibreTranslateApiKey") or "").strip()
     return url, key
 
 

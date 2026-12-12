@@ -88,6 +88,11 @@ def _gt_chunks_endpoint(text, lang, slow, client, with_index):
     for idx, chunk in enumerate(chunks):
         params = [("client", client), ("ie", "UTF-8"), ("tl", lang),
                   ("q", chunk)]
+        if slow:
+            # Same ttsspeed the legacy google_tts URL sends; without
+            # it this (primary) chunked path silently ignored the
+            # slower-listening setting.
+            params.append(("ttsspeed", "0.24"))
         if with_index:
             params += [("total", str(len(chunks))), ("idx", str(idx)),
                        ("textlen", str(len(chunk)))]
@@ -100,8 +105,8 @@ def _gt_chunks_endpoint(text, lang, slow, client, with_index):
 def _google_tts_chunked(text, lang, slow=False):
     """plugins/google-services GoogleTTSService.synthesize: chunked
     requests on translate.googleapis.com -- primary client=gtx with
-    total/idx/textlen, fallback client=tw-ob. ``speed`` is accepted by
-    the Kotlin signature but never sent to the endpoint."""
+    total/idx/textlen, fallback client=tw-ob. ``slow`` is sent as
+    ``ttsspeed=0.24`` on every chunk request."""
     try:
         return _gt_chunks_endpoint(text, lang, slow, "gtx", True)
     except Exception:

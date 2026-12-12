@@ -271,6 +271,15 @@ class DocumentTranslationDialog(QDialog):
                 ocr_lang = ocr_language(ocr_lang)
             except Exception:
                 ocr_lang = "eng"
+        # Issue #36: explicit opt-in before page images may be
+        # uploaded to cloud OCR (first time only, persisted).
+        consent = None
+        if ocr:
+            try:
+                from qtranslate.services.ocr import ensure_cloud_consent
+                consent = ensure_cloud_consent(self, ocr_key)
+            except Exception:
+                consent = False
         self._running = True
         self._cancel = False
         self._done_output = None
@@ -278,9 +287,10 @@ class DocumentTranslationDialog(QDialog):
         self.primary.setEnabled(True)
         self.close_btn.setEnabled(False)
         import threading
+        self._report = {}
         threading.Thread(target=self._worker,
                          args=(translator, sl, tl, mode, ocr, ocr_key,
-                               ocr_lang),
+                               ocr_lang, consent),
                          daemon=True).start()
 
     def _engine_translator(self, service):
@@ -294,6 +304,12 @@ class DocumentTranslationDialog(QDialog):
                 raise RuntimeError(
                     getattr(res, "text", "")
                     or "translation failed for a document segment")
+            if getattr(res, "truncated", False):
+                # Never write a prefix-only translation into the
+                # document as if it were the whole segment.
+                raise RuntimeError(
+                    getattr(res, "note", "")
+                    or "segment truncated by provider limit")
             return getattr(res, "text", "") or ""
         # .tmp SegmentTranslation.translateIndexed: when the resolved
         # translator is also a BatchTranslator its segments pack into
@@ -304,6 +320,11 @@ class DocumentTranslationDialog(QDialog):
         # resolves ONE translator for documents and has no fallback
         # chain inside them either.
         fn = _RG.TRANSLATORS.get(service)
+        try:
+            from qtranslate.reliability import provider_text_limit
+            call.text_limit = provider_text_limit(service)
+        except Exception:
+            pass
         batch = getattr(fn, "translate_batch", None)
         if batch is not None:
             call.translate_batch = batch
@@ -320,7 +341,8 @@ class DocumentTranslationDialog(QDialog):
                 (" — " + current) if current else ""))
 
     def _worker(self, translator, sl, tl, mode, ocr=False,
-                ocr_api_key="helloworld", ocr_lang="eng"):
+                ocr_api_key="helloworld", ocr_lang="eng",
+                consent=None):
         try:
             out = DOC.translate_document(
                 self._input, self._output, sl, tl, translator,
@@ -328,7 +350,9 @@ class DocumentTranslationDialog(QDialog):
                 ocr_api_key=ocr_api_key, ocr_lang=ocr_lang,
                 on_progress=lambda d, t, c: self.app._on_ui(
                     lambda: self._progress(d, t, c)),
-                is_cancelled=lambda: self._cancel)
+                is_cancelled=lambda: self._cancel,
+                report=getattr(self, "_report", None),
+                cloud_consent=consent)
             self.app._on_ui(lambda: self._finished(out, None))
         except DOC.DocumentCancelled:
             self.app._on_ui(lambda: self._finished(None, "cancelled"))
@@ -361,10 +385,19 @@ class DocumentTranslationDialog(QDialog):
         self.progress.setValue(100)
         self.pct.setText("100%")
         self.primary.setText("Open")
-        self.status.setText("Completed: %s" % os.path.basename(out))
+        partial = ""
+        try:
+            partial = DOC.partial_summary(
+                getattr(self, "_report", None))
+        except Exception:
+            partial = ""
+        done_msg = "Completed: %s" % os.path.basename(out)
+        if partial:
+            done_msg += " — " + partial
+        self.status.setText(done_msg)
         try:
             self.app.notify("info", "Document translation",
-                            "Completed: %s" % os.path.basename(out),
+                            done_msg,
                             code="document.completed",
                             source="document")
         except Exception:

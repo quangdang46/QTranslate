@@ -4,7 +4,9 @@ The geometry was measured off the native capture; see
 ``qtranslate-pyside6-spec.md`` section 5.
 
 WIRED: the combos and checks read/write the ``Advanced`` section of
-Options.json; the OCR API key field writes ``Advanced.OcrApiKey``.
+Options.json; the API key fields are masked and read/write the
+secrets store (``qtranslate/secrets.py``, 0600) -- never Options.json,
+whose legacy ``*ApiKey`` slots config.load migrates and blanks.
 """
 
 from .base import OptionsBase, cfg_section, cfg_set, check, combo, \
@@ -78,20 +80,54 @@ class AdvancedPage(OptionsBase):
                               bool(v)))
         gen = cfg_section("General")
         group(self, 152, 295, 484, 103, "API keys")
-        # .tmp plugin secrets -> Options.json General.*: the Google
-        # plugin's visionApiKey/translateApiKey and the deepl-services
-        # apiKey, alongside the native OCR key.
-        for cy, t, sect, key in [
-                (311, "OCR API key:", "Advanced", "OcrApiKey"),
+        # Provider keys live in the secrets store (0600), masked in
+        # the UI, like the AI key on the Internet page: the Google
+        # plugin's visionApiKey/translateApiKey, the deepl-services
+        # apiKey, and the native OCR key. The legacy Options.json
+        # slot is read only as a pre-migration fallback and blanked
+        # on commit so plaintext never (re)enters Options.json.
+        try:
+            from qtranslate import config as _Cfg
+            from qtranslate import secrets as _Sec
+            _sp = _Sec.path_for(_Cfg.DEFAULT_PATH)
+        except Exception:
+            _Sec, _sp = None, None
+
+        def _key_commit(w, sect, key, secret_key):
+            # Fail closed: a failed secrets write must not fall back
+            # to plaintext in Options.json.
+            text = w.text().strip()
+            try:
+                if _Sec is None:
+                    return
+                if text:
+                    _Sec.set(secret_key, text, path=_sp)
+                else:
+                    _Sec.delete(secret_key, path=_sp)
+                cfg_set(sect, key, "")
+            except Exception:
+                pass
+
+        for cy, t, sect, key, secret_key in [
+                (311, "OCR API key:", "Advanced", "OcrApiKey",
+                 "ocr.apiKey"),
                 (332, "Google Vision API key:", "General",
-                 "GoogleVisionApiKey"),
+                 "GoogleVisionApiKey", "google.visionApiKey"),
                 (353, "Google Translate API key:", "General",
-                 "GoogleTranslateApiKey"),
-                (374, "DeepL API key:", "General", "DeeplApiKey")]:
+                 "GoogleTranslateApiKey", "google.translateApiKey"),
+                (374, "DeepL API key:", "General", "DeeplApiKey",
+                 "deepl.apiKey")]:
             label(self, 158, cy, t)
             sec = adv if sect == "Advanced" else gen
-            f = field(self, 387, cy - 9, 243, 20,
-                      str(sec.get(key, "")))
+            initial = str(sec.get(key, ""))
+            if _Sec is not None:
+                initial = _Sec.stored_or_legacy(secret_key, initial)
+            f = field(self, 387, cy - 9, 243, 20, initial)
+            try:
+                from PySide6.QtWidgets import QLineEdit
+                f.setEchoMode(QLineEdit.Password)
+            except Exception:
+                pass
             f.editingFinished.connect(
-                lambda w=f, s=sect, k=key:
-                cfg_set(s, k, w.text()))
+                lambda w=f, s=sect, k=key, sk=secret_key:
+                _key_commit(w, s, k, sk))

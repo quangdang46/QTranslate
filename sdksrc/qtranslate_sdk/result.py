@@ -25,6 +25,14 @@ class Result:
     note: str = ""
     phonetics: str = ""
     source_language: int | None = None
+    # Issue #36: input was cut to the provider's text limit, so ``text``
+    # translates only a prefix of the request.
+    truncated: bool = False
+
+    @property
+    def partial(self) -> bool:
+        """Alias for ``truncated``: a partial (prefix-only) answer."""
+        return self.truncated
 
     @property
     def ok(self) -> bool:
