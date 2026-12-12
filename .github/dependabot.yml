@@ -1,0 +1,20 @@
+# Dependabot: keep the pinned runtime deps and the SHA-pinned actions
+# current. Minor/patch updates are grouped; majors arrive as their own
+# PRs so a breaking bump (PySide6, pdfplumber, ...) gets a deliberate
+# review instead of riding along.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]

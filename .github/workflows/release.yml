@@ -1,0 +1,126 @@
+name: Release
+
+# Publishes a stable GitHub Release from a v* tag:
+#   QTranslate-<version>-windows.zip  (PyInstaller onedir bundle)
+#   SHA256SUMS                        (checksum of the zip)
+#
+# The asset name is a contract with the in-app updater
+# (qtranslate/update_check.py select_download_asset): it recognises
+# QTranslate-<semver>-windows*.zip on Windows and compares the tag
+# against qtranslate.__version__ via releases/latest -- which is why
+# the release is published as STABLE, never a prerelease (a prerelease
+# is invisible to releases/latest and the update check would never
+# offer it).
+#
+# The bundle is UNSIGNED (no code-signing certificate yet): Windows
+# SmartScreen will warn on first run. The release notes say so, and
+# SHA256SUMS lets users verify the download. Signing is a separate
+# decision; do not claim otherwise.
+#
+# workflow_dispatch is a dry run: it builds, zips and checksums, then
+# uploads the result as a workflow artifact ONLY -- nothing is tagged
+# or published.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Windows bundle + GitHub Release
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      # Third-party actions pinned to full commit SHAs (repo policy),
+      # same pins as ci.yml / build-windows.yml.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Version gate (tag must equal qtranslate.__version__)
+        shell: bash
+        run: |
+          version=$(python - <<'PY'
+          import re
+          print(re.search(r'^__version__\s*=\s*["\']([^"\']+)',
+                          open('qtranslate/__init__.py').read(), re.M).group(1))
+          PY
+          )
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            if [[ "$tag" != "$version" ]]; then
+              echo "::error::tag v$tag != qtranslate.__version__ $version -- bump __version__ or retag"
+              exit 1
+            fi
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Releasing QTranslate $version"
+
+      - name: Install deps + PyInstaller
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Build + verify bundle
+        # Writes the spec, builds dist/QTranslate/, stages
+        # NOTICE/LICENSE/README/CHANGELOG into it, checks the
+        # frozen-module gap, runs QTranslate.exe --selftest.
+        run: python -I tools/build_bundle.py
+
+      - name: Zip + checksum
+        shell: pwsh
+        run: |
+          $zip = "QTranslate-$env:VERSION-windows.zip"
+          Compress-Archive -Path dist/QTranslate -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -FilePath SHA256SUMS -Encoding ascii
+          Get-Content SHA256SUMS
+
+      - name: Extract release notes from CHANGELOG
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, re, sys
+          version = os.environ["VERSION"]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(r"^## \[%s\][^\n]*\n(.*?)(?=^## |\Z)" % re.escape(version),
+                        text, re.M | re.S)
+          if not m:
+              sys.exit("CHANGELOG.md has no [%s] section -- write the "
+                       "user-facing release notes before tagging" % version)
+          open("release-notes.md", "w", encoding="utf-8").write(m.group(1).strip() + "\n")
+          print("release notes: %d chars" % len(m.group(1)))
+          PY
+
+      - name: Dry run artifact (workflow_dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: QTranslate-${{ env.VERSION }}-windows-dry-run
+          path: |
+            QTranslate-${{ env.VERSION }}-windows.zip
+            SHA256SUMS
+            release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish GitHub Release (stable)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "v$env:VERSION" `
+            "QTranslate-$env:VERSION-windows.zip" SHA256SUMS `
+            --title "QTranslate $env:VERSION" `
+            --notes-file release-notes.md `
+            --verify-tag

@@ -4,10 +4,10 @@ name: Build Windows exe
 # it as an artifact.
 #
 # *** UNSIGNED — INTERNAL CANDIDATE ONLY ***
-# No code signing happens anywhere in this workflow, and there is no release
-# flow: nothing here publishes, tags, or ships the artifact. It is an
-# unsigned internal build candidate for manual smoke-testing only. Signing
-# and any tag-triggered release are separate decisions, out of scope here.
+# No code signing happens anywhere in this workflow, and nothing here
+# publishes, tags, or ships the artifact: it is an unsigned internal
+# build candidate for manual smoke-testing only. Publishing lives in
+# release.yml (v* tag -> stable GitHub Release, also unsigned).
 
 on:
   push:

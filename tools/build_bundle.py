@@ -472,7 +472,7 @@ def _pyinstaller_argv():
     # not see the repo venv, so without these the frozen app loses document
     # translation entirely (the warn file lists them as "missing module").
     deps += ["--with", "pypdf==6.1.3", "--with", "python-docx==1.2.0",
-             "--with", "pdfplumber==0.11.10", "--with", "pypdfium2==5.15.1",
+             "--with", "pdfplumber==0.11.10", "--with", "pypdfium2>=5.15.2,<6",
              "--with", "reportlab==5.1.0", "--with", "Pillow==13.0.0"]
     if sys.platform == "darwin":
         # The CGEventTap global-hotkey backend (macos_tap.py) bridges
@@ -527,7 +527,36 @@ def build() -> int:
         print("Add them to the `--with` list in _pyinstaller_argv() so the "
               "isolated tool env carries them.")
         return 1
+    stage_release_docs(os.path.join(HERE, "dist", EXE_NAME))
     return verify(os.path.join(HERE, "dist", EXE_NAME))
+
+
+# Documents that must ride along in every shipped bundle: the project
+# license, the third-party NOTICE (PySide6/Qt is LGPL -- attribution is
+# a license obligation, not decoration), and the user-facing README /
+# CHANGELOG. Staged at the bundle root, next to QTranslate.exe, so the
+# release zip carries them without a separate packaging step.
+RELEASE_DOCS = ("NOTICE", "LICENSE", "README.md", "CHANGELOG.md")
+
+
+def stage_release_docs(dist_dir: str) -> list:
+    """Copy RELEASE_DOCS from the repo root into ``dist_dir``.
+
+    Returns the staged paths. Raises OSError if a document is missing:
+    a bundle without its license/notice must fail the build, not ship.
+    """
+    import shutil
+    os.makedirs(dist_dir, exist_ok=True)
+    staged = []
+    for name in RELEASE_DOCS:
+        src = os.path.join(HERE, name)
+        if not os.path.isfile(src):
+            raise OSError("release document missing from repo: %s" % src)
+        dst = os.path.join(dist_dir, name)
+        shutil.copyfile(src, dst)
+        staged.append(dst)
+    print("staged release docs:", ", ".join(RELEASE_DOCS))
+    return staged
 
 
 # Third-party modules the app imports lazily. `_frozen_gap` only sees
@@ -638,7 +667,10 @@ def verify(dist_dir: str) -> int:
     for p, why in ((exe, "the entry-point executable"),
                    (internal, "the bundled runtime root"),
                    (os.path.join(internal, "base_library.zip"),
-                    "the frozen stdlib")):
+                    "the frozen stdlib")) + tuple(
+                   (os.path.join(dist_dir, name),
+                    "release document %s" % name)
+                   for name in RELEASE_DOCS):
         if not os.path.exists(p):
             problems.append(f"missing {why}: {p}")
     if problems:
@@ -681,7 +713,13 @@ def main(argv):
                     help="write the spec only, do not build")
     ap.add_argument("--verify-only", metavar="DIST_DIR",
                     help="verify an existing dist tree")
+    ap.add_argument("--stage-only", metavar="DIST_DIR",
+                    help="stage NOTICE/LICENSE/README/CHANGELOG into an "
+                         "existing dist tree (no build)")
     a = ap.parse_args(argv)
+    if a.stage_only:
+        stage_release_docs(a.stage_only)
+        return 0
     if a.verify_only:
         return verify(a.verify_only)
     if a.spec:

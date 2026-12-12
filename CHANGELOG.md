@@ -3,6 +3,51 @@
 All entries are clean-room RE of QTranslate 6.10.0 for education.
 `LIVE-OK` = verified against the real provider endpoint.
 
+## [0.1.0] — first release (2026-12-12)
+
+First public release of QTranslate-re, an **unofficial clean-room
+reimplementation** of QTranslate 6.10 (not affiliated with the original
+app or its author). Windows-first: download
+`QTranslate-0.1.0-windows.zip` from the GitHub Release, verify it
+against `SHA256SUMS`, unzip anywhere, run `QTranslate.exe`. No
+installer, no admin rights.
+
+### What's in it
+
+- **Ctrl+Q popup translation** of the current selection, plus
+  replace-selection, mouse-mode capture and clipboard translation.
+- **Many providers** (Google, Microsoft/Bing, Yandex, DeepL and more)
+  with automatic fallback when one fails, language auto-detection,
+  dictionary lookup, text-to-speech and OCR.
+- **Full desktop UI**: main window, Options (9 pages, themes,
+  35 UI languages), History, Dictionary, system tray, global hotkeys.
+- **Document translation** for PDF and DOCX, including a
+  layout-aware PDF mode that keeps the page structure.
+- **Extensions**: drop a folder with a `manifest.json` into the
+  per-user extensions directory to add providers, themes or UI.
+- **Settings migration** from an existing QTranslate 6.10 install,
+  and an update check against this repository's GitHub Releases
+  (Help → Check for updates).
+
+### Known issues
+
+- **Unsigned binary.** There is no code-signing certificate yet, so
+  Windows SmartScreen will warn on first run ("More info" → "Run
+  anyway"). Verify the download with `SHA256SUMS` first.
+- **Windows-first.** macOS/Linux run from source; global hotkeys work
+  on X11, **Wayland is not supported yet** (issue #18).
+- Some upstream provider endpoints are retired or rate-limited
+  (Google/Yandex detect, MyMemory); the fallback chain covers
+  translation, but detect may fall back to the selected language.
+- Speech input depends on the retired upstream service and is
+  unavailable.
+
+### For developers
+
+The detailed reverse-engineering log continues below. Test status at
+release: 213 offline regress suites (215 with smoke/ui_match), 0
+failed; live provider results in `tests/LIVE_RESULTS.md`.
+
 ## Override winner persistence + saved-winner veto (D18) (2026-10-15)
 
 - **The override UI's persistence core landed (headless).** The manager

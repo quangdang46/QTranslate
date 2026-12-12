@@ -1,0 +1,43 @@
+QTranslate-re — third-party notices
+===================================
+
+QTranslate-re is an unofficial, clean-room reimplementation of the
+QTranslate 6.10 behaviour for educational purposes. It is NOT affiliated
+with, endorsed by, or derived from the source code of the original
+QTranslate application or its author. "QTranslate" is used descriptively
+to identify the application whose behaviour is replicated. Some bundled
+assets (UI locale packs, service icons, application icon) were recovered
+from a legitimately installed copy of QTranslate 6.10.0 for
+interoperability; they remain the property of their respective owners.
+
+This project's own code is licensed under the Mozilla Public License
+2.0 (see LICENSE). The Windows bundle additionally redistributes the
+third-party components below; each remains under its own license. Full
+license texts ship inside the bundle (Qt/PySide6 under
+`_internal/PySide6/`, Python packages under `_internal/*.dist-info/`)
+and are available from the projects' home pages.
+
+  Component        License
+  ---------------- ------------------------------------------------------
+  Python           Python Software Foundation License 2.0
+  PySide6 / Qt     LGPL-3.0 (Qt also available commercially from The
+                   Qt Company). The bundle uses Qt dynamically via
+                   PySide6; you may replace the Qt libraries in
+                   `_internal/PySide6/` with your own build.
+  PDFium           BSD-3-Clause (via pypdfium2, Apache-2.0 / BSD-3-Clause)
+  pypdf            BSD-3-Clause
+  python-docx      MIT
+  pdfplumber       MIT
+  pdfminer.six     MIT
+  reportlab        BSD-3-Clause
+  Pillow           HPND (MIT-CMU)
+  keyboard         MIT
+  pyperclip        BSD-3-Clause
+  python-xlib      LGPL-2.1-or-later (Linux source installs only)
+  PyInstaller      GPL-2.0-or-later with a bootloader exception that
+                   permits distributing the frozen application under
+                   the application's own license.
+
+Translation, dictionary, OCR and speech results come from third-party
+online services (Google, Microsoft, Yandex, DeepL and others) under
+those services' own terms; this project is not affiliated with them.

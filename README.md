@@ -1,9 +1,20 @@
-# qtranslate-re
+# QTranslate-re
 
-Clean-room reverse engineering of the **QTranslate 6.10 service pipeline** for
-educational purposes: how a multi-provider translation client works end to end
-(native hotkey/clipboard capture → JS service plugins → public translate APIs →
-popup render + TTS).
+An **unofficial, clean-room reimplementation** of **QTranslate 6.10** in
+Python/PySide6, built for educational purposes: how a multi-provider
+translation client works end to end (native hotkey/clipboard capture → JS
+service plugins → public translate APIs → popup render + TTS).
+
+> **Disclaimer.** This project is not affiliated with, endorsed by, or
+> derived from the source code of the original QTranslate application or
+> its author. "QTranslate" is used descriptively to identify the app whose
+> behaviour is replicated. Bundled assets (UI locales, service icons) were
+> recovered from a legitimately installed copy for interoperability and
+> remain their owners' property — see `NOTICE`.
+
+![Main window](screenshots/screens/main.png)
+![Ctrl+Q popup](screenshots/screens/popup.png)
+![Options](screenshots/screens/options.png)
 
 ## Layout
 
@@ -17,21 +28,22 @@ popup render + TTS).
 
 ## Install
 
-**There is no binary release yet** — no installer, `.exe`, `.dmg`,
-AppImage, or package. The only way to run QTranslate-re today is from
-source (below). Once a first GitHub Release is published, the app will
-offer it via Help → Check for updates (or Options → Updates); until
-then the update check has nothing to find — with zero releases
-published GitHub answers 404 and the manual check reports an error,
-while the throttled auto-check stays silent.
+### Windows (release build)
+
+Download **`QTranslate-<version>-windows.zip`** from the
+[latest GitHub Release](https://github.com/quangdang46/QTranslate/releases/latest),
+verify it against the release's `SHA256SUMS`, unzip anywhere and run
+`QTranslate.exe` — no installer, no admin rights. The bundle is
+**unsigned** (no code-signing certificate yet), so SmartScreen will
+warn on first run: "More info" → "Run anyway", after checking the
+checksum. Updates are offered in-app via Help → Check for updates
+(or Options → Updates), which reads the same GitHub Releases feed.
 
 ### Prerequisites
 
 - **Python 3.10+** — check with `python --version` (the launcher also
   checks and exits with a friendly message on older Pythons).
 - **git** — to clone the repository.
-
-### From source (all platforms)
 
 ```bash
 git clone https://github.com/quangdang46/QTranslate.git
@@ -141,7 +153,7 @@ starts normally and the built-in providers still work.
 The contract is `docs/EXTENSION_SDK.md`; the example is pinned by
 `tests/regress_example_extension.py`.
 
-## Test suites (last verified 2026-11-09 — offline only: **198 regress suites, 0 failed**)
+## Test suites (last verified 2026-12-12 — offline only: **213 regress suites, 0 failed**)
 
 > These counts are **verified offline results, not a live claim**. Live suites
 > (`live_providers`, `live_bass`) were last run 2026-12-09; see
@@ -168,7 +180,7 @@ The contract is `docs/EXTENSION_SDK.md`; the example is pinned by
 python -I tests/ui_match.py        # Qt-view checks, offscreen (GUI session only;
                                    #   rerun before release)
 python -I tests/smoke_dict.py      # PASS exit 0 (offline)
-python -I tests/regress_*.py       # 198 regress suites (see above); PASS = exit 0
+python -I tests/regress_*.py       # 213 regress suites (see above); PASS = exit 0
                                    #   check the EXIT CODE, not a "FAIL" grep
                                    #   (suites print FAIL n/m without a colon)
 python -I tools/coverage_tally.py --selftest   # PASS 6/6
@@ -179,7 +191,7 @@ python -I tools/gate_artifact_audit.py         # 147/147 VERIFIED rows cite
 python -I tools/docs_consistency.py            # 0 findings (2026-11-09)
 python -I tools/audit_ui_spec.py               # 53 checks, 0 drift (2026-11-09)
 python -I tools/audit_ui_labels.py             # 5 captions vs English pack (2026-11-09)
-python -I tools/run_suites.py      # 200 suites, 0 failed by EXIT CODE
+python -I tools/run_suites.py      # 215 suites, 0 failed by EXIT CODE
                                    #   (2026-11-09, ~325s, 22 environmental SKIP)
 python -I tests/live_providers.py  # live sweep 2026-12-09: core Ctrl+Q path
                                    # (Google/DeepL/Bing/Yandex translate
