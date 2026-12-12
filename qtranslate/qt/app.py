@@ -24,6 +24,36 @@ from qtranslate_style import apply_style
 from .main_window import MainWindow, default_source_text
 
 
+class _QApplication(QApplication):
+    """QApplication with Qt-side exception capture.
+
+    A Python exception raised inside a slot/event handler surfaces
+    through ``notify``; without this override PySide6 prints it via
+    ``sys.excepthook`` and the event loop carries on with nothing
+    recorded for the next launch. Recording it through the crash
+    reporter (redacted, type==2 in Exceptions.json) and returning
+    False keeps the tray app alive -- one broken handler must not
+    take the whole process down -- while still leaving the report
+    the once-crash reporter shows on the next start. MemoryError
+    keeps native's fail-fast separation (never reported).
+    """
+
+    def notify(self, receiver, event):
+        try:
+            return super().notify(receiver, event)
+        except MemoryError:
+            from qtranslate import crash as _CR
+            _CR.fail_fast(-0x7FF8FFF2)   # never returns
+        except Exception:                # noqa: BLE001 -- capture+survive
+            try:
+                from qtranslate import crash as _CR
+                _CR.report_exception(
+                    *sys.exc_info(), context="Qt event/slot exception:")
+            except Exception:
+                pass
+            return False
+
+
 class _MouseBridge(QObject):
     """Hands the mouse hook's work over to the UI thread.
 
@@ -77,6 +107,13 @@ class _UiInvoker(QObject):
             # other UI failure instead of passing silently.
             try:
                 _dbg("ui invoke failed: %r" % (exc,))
+            except Exception:
+                pass
+            try:
+                from qtranslate import crash as _CR
+                _CR.report_exception(
+                    *sys.exc_info(),
+                    context="Qt UI-invoke exception:")
             except Exception:
                 pass
 
@@ -143,32 +180,35 @@ def _history_path():
 
 
 def _load_history():
-    """The persisted history, oldest first like native's list."""
+    """The persisted history, oldest first like native's list.
+
+    Routes through ``history.load_history_items`` so a corrupt
+    History.json is quarantined aside (original bytes preserved)
+    instead of being read as [] here and then silently overwritten
+    by the next ``_save_history`` -- the app path was the one reader
+    that bypassed the quarantine.
+    """
     try:
-        import json
-        with open(_history_path(), encoding="utf-8") as fh:
-            items = json.load(fh)
-        return [tuple(x) for x in items if isinstance(x, list)
-                and len(x) >= 3][-HISTORY_LIMIT:]
+        from qtranslate import history as _hist
+        rows = _hist.load_history_items(path=_history_path(),
+                                        limit=HISTORY_LIMIT)
+        return [tuple(x) for x in rows]
     except Exception:                       # noqa: BLE001 -- fresh install
         return []
 
 
 def _save_history(items):
     try:
-        import json
-        path = _history_path()
-        # Write-then-rename like config.save/history.save_history_items:
-        # a crash mid-write must not leave a truncated History.json.
-        from qtranslate import atomic_io as _aio
-        # [:6] keeps the history window's favourite flag (slot 3)
-        # and the language pair (slots 4/5) -- [:4] dropped the
-            # pair on every push, so exports after a restart had empty
-            # language slots. Legacy 3-/4-slot entries still round-trip.
-        with _aio.locked(path):
-            _aio.atomic_write_text(path, json.dumps(
-                [list(x)[:6] for x in list(items)[-HISTORY_LIMIT:]],
-                ensure_ascii=False))
+        if not _history_path():
+            return
+        # history.save_history_items is the shared writer: locked,
+        # atomic write-then-rename, [:6] slots (favourite flag +
+        # language pair), and it quarantines a corrupt existing file
+        # before replacing it. It resolves the path through
+        # _history_path() above, so a monkeypatched HISTORY_PATH
+        # redirects it too.
+        from qtranslate import history as _hist
+        _hist.save_history_items(list(items), limit=HISTORY_LIMIT)
     except Exception:                       # noqa: BLE001 -- read-only disk
         pass
 
@@ -224,7 +264,7 @@ class QtApp:
 
     def __init__(self, argv=None):
         _apply_ui_scale()
-        self.qapp = QApplication.instance() or QApplication(argv or [])
+        self.qapp = QApplication.instance() or _QApplication(argv or [])
         _apply_ui_direction()
         apply_style(self.qapp)
         self.service = "google"
@@ -270,6 +310,7 @@ class QtApp:
         self._spell_corrections = []
         self._spell_timer = None
         self._spell_sig = None
+        self._exit_cleanup_done = False
 
     def apply_theme(self, name=None):
         """Apply the active theme, including one an extension registered.
@@ -2600,15 +2641,84 @@ class QtApp:
                 pass
         return text
 
-    def quit(self):
-        # General.ClearHistoryOnExit (Basics page) -- consumed here so
-        # the setting finally does what its checkbox promises.
+    def _general_flag(self, key, default):
+        """One General.* boolean with the config defaults merged under
+        the file (a partial/legacy Options.json lacking the key must
+        still see the seeded default, not a call-site guess)."""
         try:
-            from qtranslate import history as _hist
-            _hist.clear_history_on_exit(self)
+            from qtranslate import config as _C
+            return bool(_C.general_setting(key, default))
+        except Exception:
+            return bool(default)
+
+    def _history_disabled(self):
+        return not self._general_flag("EnableHistory", True)
+
+    def _clear_history_on_exit(self):
+        return self._general_flag("ClearHistoryOnExit", True)
+
+    def _scrub_contents(self):
+        """Erase Contents.EditSource/EditTranslation/EditBackTranslation.
+
+        Clearing (or disabling) history is a privacy promise; it is
+        void if Options.json still retains the last source text and
+        its translation in the Contents fields for the next launch
+        to restore. Scrubbing writes empty strings (native's shape),
+        under the config lock like every other persist helper.
+        """
+        try:
+            from qtranslate import config as _C
+
+            def _scrub(cfg):
+                contents = cfg.setdefault("Contents", {})
+                for key in ("EditSource", "EditTranslation",
+                            "EditBackTranslation"):
+                    contents[key] = ""
+            _C.update(_scrub)
         except Exception:
             pass
-        self._persist_contents()
+
+    def _handle_exit_cleanup(self):
+        """Every exit path's shutdown work, exactly once.
+
+        Tray Exit / menu Exit (``quit``), the main window's X-close
+        with CloseAction=exit (``MainWindow.closeEvent`` ->
+        ``app.quit``), ``QApplication.aboutToQuit`` (last-window
+        close, session end), and ``main`` after ``exec()`` returns
+        all funnel here; the guard makes the overlaps harmless.
+        Previously only ``quit`` cleared history, so closing the
+        window with the X kept History.json (and Contents.*) intact
+        despite ClearHistoryOnExit.
+
+        Order matters: when history is disabled or clear-on-exit is
+        on, Contents.* is scrubbed instead of persisted -- persisting
+        the panes after clearing history (the old ``quit`` order)
+        re-retained exactly what was just cleared.
+        """
+        if getattr(self, "_exit_cleanup_done", False):
+            return
+        self._exit_cleanup_done = True
+        disabled = self._history_disabled()
+        clear = self._clear_history_on_exit()
+        if disabled or clear:
+            self._scrub_contents()
+        else:
+            self._persist_contents()
+        try:
+            from qtranslate import history as _hist
+            if disabled:
+                # History off means nothing is retained, including a
+                # History.json written before it was turned off.
+                self.history = []
+                _hist.save_history_items([])
+            elif clear:
+                _hist.clear_history_on_exit(self)
+        except Exception:
+            pass
+        self._persist_window_state()
+
+    def quit(self):
+        self._handle_exit_cleanup()
         self.qapp.quit()
 
     # ------------------------------------------------- Contents.* persist
@@ -2620,14 +2730,14 @@ class QtApp:
     # pane, so the three fields map one-to-one onto src/out/back.
     _CONTENTS_LIMIT = 5000
 
-    def _persist_window_state_inner(self):
+    def _persist_window_state(self):
         # Whole load-modify-save under the config lock: concurrent
         # persist helpers must not lose each other's keys (#35).
         from qtranslate import atomic_io as _aio, config as _cm
         with _aio.locked(_cm.DEFAULT_PATH):
             return self._persist_window_state_inner()
 
-    def _persist_window_state(self):
+    def _persist_window_state_inner(self):
         """Record whether the main window was visible at quit -- the
         "Restore previous state" startup action (menu 1 item 88) reads
         ``General.LastWindowVisible`` on the next start. Runs on EVERY
@@ -2646,21 +2756,25 @@ class QtApp:
         """Menu-1 item 62 "Save contents on exit"
         (``General.SaveContentsOnExit``, default on -- the behaviour
         before the toggle existed)."""
-        try:
-            from qtranslate import config as _C
-            return bool((_C.load() or {}).get("General", {})
-                        .get("SaveContentsOnExit", True))
-        except Exception:
-            return True
+        return self._general_flag("SaveContentsOnExit", True)
 
-    def _persist_contents_inner(self):
+    def _persist_contents(self):
         # Whole load-modify-save under the config lock: concurrent
         # persist helpers must not lose each other's keys (#35).
         from qtranslate import atomic_io as _aio, config as _cm
         with _aio.locked(_cm.DEFAULT_PATH):
             return self._persist_contents_inner()
 
-    def _persist_contents(self):
+    def _persist_contents_inner(self):
+        # History disabled: the panes' source/translation must not be
+        # retained in Contents.* either -- scrub whatever a previous
+        # session left there instead of writing the current text.
+        # (ClearHistoryOnExit is handled at exit-cleanup time, where
+        # scrubbing replaces persisting; a direct persist call here
+        # is the SaveContentsOnExit mechanism itself.)
+        if self._history_disabled():
+            self._scrub_contents()
+            return
         win = getattr(self, "win", None)
         if win is None or not self._contents_enabled():
             return
@@ -2698,6 +2812,11 @@ class QtApp:
 
     def _restore_contents(self):
         """Put Contents.* back into the panes on boot."""
+        # History disabled: retained contents from an earlier session
+        # are neither restored nor left on disk.
+        if self._history_disabled():
+            self._scrub_contents()
+            return
         win = getattr(self, "win", None)
         if win is None or not self._contents_enabled():
             return
@@ -4238,6 +4357,42 @@ def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     if "--selftest" in argv[1:]:
         return _frozen_selftest()
+    # Crash capture FIRST -- before the single-instance check, the
+    # QApplication, config seeding, and extension loading -- so a
+    # failure in any of those is recorded (sys + threading + Qt
+    # message hooks; MemoryError keeps the fail-fast separation
+    # inside crash.install_crash_hook). Installing the hook does
+    # not consume a previous report.
+    try:
+        from qtranslate import crash as _CR
+        _CR.install_crash_hook()
+    except Exception:
+        _CR = None
+    # Single-instance guard (FUN_00435175) BEFORE anything with
+    # side effects: a second launch must not load user extensions
+    # (arbitrary code, dispatch-table commits), must not consume
+    # and DELETE the previous crash report (that belongs to the
+    # surviving instance's next start), and must not build a
+    # QApplication/history load it is about to throw away. An
+    # existing instance is activated and this launch exits.
+    try:
+        from qtranslate import single_instance as _SI
+        if _SI.ensure_single(argv[1:]):
+            print("another QTranslate instance is already running "
+                  "(activated it)")
+            return 0
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    # The once-crash reporter, now that this launch is known to be
+    # the surviving instance: the previous run's crash is reported
+    # and its file deleted, so it is reported exactly once.
+    try:
+        if _CR is not None:
+            _CR.consume_crash_reports()
+    except Exception:
+        pass
     app = QtApp(argv)
     app._load_session()
     # The startup steps the app owes the user's machine, in the order
@@ -4282,37 +4437,6 @@ def main(argv=None):
         app.ext_manager = last_manager()
     except Exception:
         app.ext_manager = None
-    # The once-crash reporter: the previous run's crash is reported now
-    # and its file is deleted, so it is reported exactly once.
-    try:
-        from qtranslate import crash as _CR
-        _CR.consume_crash_reports()
-        _CR.install_crash_hook()
-        # FUN_0040345B's fail-fast: an out-of-memory condition terminates
-        # without unwinding, so it must NOT fall through to the
-        # crash-report excepthook installed just above (native's Q-row
-        # records exactly that separation).
-        _prev_hook = sys.excepthook
-
-        def _oom_hook(typ, val, tb, _prev=_prev_hook):
-            if typ is MemoryError:
-                _CR.fail_fast(-0x7FF8FFF2)   # -> 0xC0000017, never returns
-            return _prev(typ, val, tb)
-        sys.excepthook = _oom_hook
-    except Exception:
-        pass
-    # Single-instance guard (FUN_00435175): an existing instance is
-    # activated and this launch exits.
-    try:
-        from qtranslate import single_instance as _SI
-        if _SI.ensure_single(argv[1:]):
-            print("another QTranslate instance is already running "
-                  "(activated it)")
-            return 0
-    except SystemExit:
-        raise
-    except Exception:
-        pass
     # The theme, now that the extension themes are known: an extension's
     # theme may override the built-in one the settings name.
     app.apply_theme()
@@ -4322,8 +4446,10 @@ def main(argv=None):
     # quit path (tray Exit, window close, signal) -- not only app.quit.
     try:
         app._restore_contents()
-        app.qapp.aboutToQuit.connect(app._persist_contents)
-        app.qapp.aboutToQuit.connect(app._persist_window_state)
+        # ONE exit-cleanup funnel for every quit path (tray Exit,
+        # window X-close, last-window/session quit): clear-history
+        # + Contents scrub-or-persist + window state, idempotently.
+        app.qapp.aboutToQuit.connect(app._handle_exit_cleanup)
         # Spell check rides the source pane's textChanged, debounced
         # inside _schedule_spell_check (.tmp spellCheckInputs flow).
         app.win.src.textChanged.connect(app._schedule_spell_check)
@@ -4402,7 +4528,19 @@ def main(argv=None):
     try:
         app._warn_hotkeys_missing()
     except Exception:
-        pass    # The extensions' "app is up" event: emitted once, after the tray
+        pass
+    # Startup auto-update-check, explicitly -- not only via
+    # Tray.show(), which never runs when tray creation fails or no
+    # tray host exists. maybe_auto_check is gated by
+    # Update.CheckForUpdates (AUTO_CHECK_DEFAULT when absent),
+    # throttled to the interval, dedupes the Tray.show() call, and
+    # arms the periodic poll for a long-lived tray process.
+    try:
+        from qtranslate import update_check as _UC
+        _UC.maybe_auto_check(app)
+    except Exception:
+        pass
+    # The extensions' "app is up" event: emitted once, after the tray
     # and the hotkeys exist, so a listener can rely on both.
     try:
         mgr = getattr(app, "ext_manager", None)
@@ -4410,4 +4548,9 @@ def main(argv=None):
             mgr.emit("app.ready", {})
     except Exception:                       # noqa: BLE001 -- fail-open
         pass
-    return app.qapp.exec()
+    _rc = app.qapp.exec()
+    # Belt and braces: aboutToQuit normally ran the cleanup already
+    # (idempotent), but an exec() that returns without it must not
+    # skip ClearHistoryOnExit / Contents handling.
+    app._handle_exit_cleanup()
+    return _rc

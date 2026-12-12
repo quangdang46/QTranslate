@@ -1356,8 +1356,8 @@ class MainWindow(Base):
         auto.setCheckable(True)
         try:
             from qtranslate import config as _C
-            auto.setChecked(bool((_C.load() or {}).get("Update", {})
-                                 .get("CheckForUpdates", True)))
+            auto.setChecked(bool((_C.load() or {}).get("Update", {}).get(
+                "CheckForUpdates", _UC.AUTO_CHECK_DEFAULT)))
         except Exception:
             pass
         auto.triggered.connect(lambda on: self._set_auto_update(on))
@@ -1729,6 +1729,20 @@ class MainWindow(Base):
             self.hide()
             return
         super().closeEvent(event)
+        # CloseAction=exit means EXIT, not merely "window closed":
+        # funnel through app.quit() so ClearHistoryOnExit / Contents
+        # scrubbing / window-state persist run on the X-close path
+        # exactly as on tray Exit. Relying on aboutToQuit alone
+        # missed it whenever another top-level window (Options,
+        # History) kept the event loop alive after the main window
+        # closed. _handle_exit_cleanup is idempotent, so the
+        # aboutToQuit that follows cannot re-run (or undo) it.
+        try:
+            quit_app = getattr(getattr(self, "app", None), "quit", None)
+            if callable(quit_app):
+                quit_app()
+        except Exception:
+            pass
 
     def changeEvent(self, event):
         """General.MinimizeToTrayOnMinimize: minimize parks the window

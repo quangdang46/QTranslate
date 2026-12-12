@@ -106,10 +106,10 @@ class _Resp:
 def _release(assets):
     return {"tag_name": "v6.11.0", "name": "QTranslate 6.11.0",
             "body": "release notes",
-            "html_url": "https://example.invalid/releases/tag/v6.11.0",
+            "html_url": "https://github.com/quangdang46/QTranslate/releases/tag/v6.11.0",
             "assets": [{"name": name,
                         "browser_download_url":
-                            "https://example.invalid/dl/" + name}
+                            "https://github.com/quangdang46/QTranslate/dl/" + name}
                        for name in assets]}
 
 
@@ -129,16 +129,16 @@ ck("update status with a newer tag", res["status"] == "update",
    str(res))
 ck("darwin download_url is the macOS asset's browser_download_url",
    res["download_url"]
-   == "https://example.invalid/dl/QTranslate-6.11.0-macos-arm64.dmg",
+   == "https://github.com/quangdang46/QTranslate/dl/QTranslate-6.11.0-macos-arm64.dmg",
    res["download_url"])
 ck("release page url is still reported",
-   res["url"] == "https://example.invalid/releases/tag/v6.11.0")
+   res["url"] == "https://github.com/quangdang46/QTranslate/releases/tag/v6.11.0")
 
 res = _check(["ai-plugin-6.11.0.jar", "QTranslate-6.11.0-windows-x64.zip",
               "QTranslate-6.11.0.zip"], "windows")
 ck("windows download_url is the windows package",
    res["download_url"]
-   == "https://example.invalid/dl/QTranslate-6.11.0-windows-x64.zip",
+   == "https://github.com/quangdang46/QTranslate/dl/QTranslate-6.11.0-windows-x64.zip",
    res["download_url"])
 
 res = _check(["ai-plugin-6.11.0.jar", "notes.txt"], "darwin")
@@ -146,11 +146,11 @@ ck("unrecognised assets -> empty download_url (release-page fallback)",
    res["status"] == "update" and res["download_url"] == "",
    str(res))
 ck("release page url survives the fallback",
-   res["url"] == "https://example.invalid/releases/tag/v6.11.0")
+   res["url"] == "https://github.com/quangdang46/QTranslate/releases/tag/v6.11.0")
 
 res = _check(["QTranslate-6.11.0.zip"], "linux")
 ck("linux falls back to the portable zip",
-   res["download_url"] == "https://example.invalid/dl/QTranslate-6.11.0.zip",
+   res["download_url"] == "https://github.com/quangdang46/QTranslate/dl/QTranslate-6.11.0.zip",
    res["download_url"])
 
 # --- 2b. version trap (wave C): the compare runs against the PORT's
@@ -271,8 +271,8 @@ def _run_dialog(res, click):
     return texts, list(opened)
 
 
-DL = "https://example.invalid/dl/QTranslate-6.11.0-macos-arm64.dmg"
-PG = "https://example.invalid/releases/tag/v6.11.0"
+DL = "https://github.com/quangdang46/QTranslate/dl/QTranslate-6.11.0-macos-arm64.dmg"
+PG = "https://github.com/quangdang46/QTranslate/releases/tag/v6.11.0"
 
 texts, urls = _run_dialog(
     {"status": "update", "version": "v6.11.0", "notes": "n",

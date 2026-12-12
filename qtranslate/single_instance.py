@@ -122,6 +122,14 @@ def _default_activate(hwnd):
 
 
 _DARWIN_LOCK_FD = None
+# Set once the DEFAULT check has passed in this process: the launcher
+# (start_qt.py) checks before importing PySide6 and app.main() checks
+# again, and the second check must recognise *itself* -- re-flocking
+# the lockfile from the same process fails (flock is per open-file
+# description), which would make the app refuse to start because of
+# its own first check. Injected find/activate doubles (tests) bypass
+# the cache entirely.
+_DEFAULT_SINGLE_OK = False
 
 
 def _darwin_single() -> bool:
@@ -170,15 +178,23 @@ def ensure_single(argv=None, find_window=None, activate=None):
     flag); ``find_window``/``activate`` default to the Win32 calls and
     are fakeable in tests.
     """
+    global _DEFAULT_SINGLE_OK
     args = list(argv) if argv is not None else []
-    if any(MULTI_FLAG in a for a in args):
+    # Exact token (optionally dashed), not a substring: a service or
+    # file argument merely CONTAINING the flag text must not disable
+    # the guard.
+    if any(str(a).lstrip("-") == MULTI_FLAG for a in args):
         return False
-    if find_window is None and sys.platform in ("darwin", "linux"):
+    if find_window is None and activate is None and _DEFAULT_SINGLE_OK:
+        return False
+    if find_window is None and (sys.platform == "darwin"
+                                or sys.platform.startswith("linux")):
         # The flock lockfile is the single-instance guard on macOS and
         # Linux alike (Windows keeps the FindWindowW path below). On
         # Linux a second launch also tries to raise the first copy's
         # window via X11 -- best effort, the exit is what matters.
         if not _flock_single():
+            _DEFAULT_SINGLE_OK = True
             return False
         if sys.platform.startswith("linux"):
             try:
@@ -194,6 +210,8 @@ def ensure_single(argv=None, find_window=None, activate=None):
     except Exception:
         hwnd = 0
     if not hwnd:
+        if find_window is None and activate is None:
+            _DEFAULT_SINGLE_OK = True
         return False
     try:
         act(hwnd)

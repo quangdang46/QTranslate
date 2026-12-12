@@ -107,6 +107,8 @@ def _varint(buf: bytes, pos: int) -> tuple[int, int]:
     result = 0
     shift = 0
     while True:
+        if pos >= len(buf):
+            raise ValueError("truncated protobuf varint")
         b = buf[pos]
         pos += 1
         result |= (b & 0x7F) << shift
@@ -148,13 +150,19 @@ def _iter_fields(buf: bytes):
             val, pos = _varint(buf, pos)
             yield field, wire, val, pos, val
         elif wire == 1:
+            if pos + 8 > n:
+                raise ValueError("truncated protobuf 64-bit field")
             yield field, wire, pos, pos + 8, int.from_bytes(buf[pos:pos + 8], "little")
             pos += 8
         elif wire == 2:
             length, pos = _varint(buf, pos)
+            if length < 0 or pos + length > n:
+                raise ValueError("truncated protobuf length-delimited field")
             yield field, wire, pos, pos + length, buf[pos:pos + length]
             pos += length
         elif wire == 5:
+            if pos + 4 > n:
+                raise ValueError("truncated protobuf 32-bit field")
             yield field, wire, pos, pos + 4, int.from_bytes(buf[pos:pos + 4], "little")
             pos += 4
         else:
@@ -201,17 +209,35 @@ def _entry_for(key: str, value_msg: bytes) -> bytes:
     return _len_field(1, key.encode("utf-8")) + _len_field(2, value_msg)
 
 
-def _read_datastore(path: str):
-    """Return (entries, configuration_json|None) for a preferences_pb file."""
+def _read_datastore_state(path: str):
+    """(entries, configuration_json|None, key_present, value_is_string).
+
+    Distinguishes "Kotlin never saved a configuration" (key absent --
+    safe to push Python settings in) from "key present but corrupt"
+    (non-string value / unparseable JSON -- must NOT be overwritten).
+    An existing but empty file is corrupt, not fresh: DataStore only
+    creates the file when it writes, and a torn write can leave 0
+    bytes behind."""
     with open(path, "rb") as f:
         data = f.read()
     if not data:
-        return [], None
+        raise ValueError("empty preferences_pb")
     entries = _read_preferences(data)
     config_json = None
+    present = False
+    is_string = False
     for key, _entry, value_msg in entries:
-        if key == CONFIG_JSON_KEY and value_msg is not None:
-            config_json = _read_string_value(value_msg)
+        if key == CONFIG_JSON_KEY:
+            present = True
+            if value_msg is not None:
+                config_json = _read_string_value(value_msg)
+                is_string = config_json is not None
+    return entries, config_json, present, is_string
+
+
+def _read_datastore(path: str):
+    """Return (entries, configuration_json|None) for a preferences_pb file."""
+    entries, config_json, _present, _is_str = _read_datastore_state(path)
     return entries, config_json
 
 
@@ -231,10 +257,22 @@ def _write_datastore(path: str, entries, config_json: str) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(bytes(out))
-    os.replace(tmp, path)
+    tmp = "%s.tmp.%s" % (path, uuid.uuid4().hex[:12])
+    try:
+        with open(tmp, "wb") as f:
+            f.write(bytes(out))
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -418,14 +456,30 @@ def _kt_bool(d, key):
     return bool(v) if isinstance(v, bool) else None
 
 
+def _section(options, name):
+    """A dict section of an Options dict, repaired in place if the
+    stored value was type-confused (string/list/None)."""
+    value = options.get(name)
+    if not isinstance(value, dict):
+        value = {}
+        options[name] = value
+    return value
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
     """Merge mapped Kotlin fields into an Options.json dict. Returns key paths."""
     applied = []
 
-    general = options.setdefault("General", {})
-    appearance = options.setdefault("Appearance", {})
-    hotkeys_sec = options.setdefault("HotKeys", {})
-    autodetect = options.setdefault("AutoDetection", {})
+    if not isinstance(kcfg, dict) or not isinstance(options, dict):
+        return []
+    general = _section(options, "General")
+    appearance = _section(options, "Appearance")
+    hotkeys_sec = _section(options, "HotKeys")
+    autodetect = _section(options, "AutoDetection")
 
     # ---- General ----
     lang = kcfg.get("interfaceLanguage")
@@ -447,7 +501,7 @@ def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
         if isinstance(font.get("name"), str):
             general["FontName"] = font["name"]
             applied.append("General.FontName")
-        if isinstance(font.get("size"), int):
+        if _is_int(font.get("size")):
             general["TextSize"] = font["size"]
             applied.append("General.TextSize")
 
@@ -502,7 +556,7 @@ def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
             applied.append("Appearance." + py_key)
 
     pct = kcfg.get("popupTransparencyPercentage")
-    if isinstance(pct, (int, float)):
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool):
         # Kotlin stores percent-transparent (5 -> 95% opaque);
         # native stores a 0-255 alpha (217 -> setWindowOpacity(217/255)).
         alpha = int(round(255.0 * (100.0 - float(pct)) / 100.0))
@@ -510,7 +564,7 @@ def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
         applied.append("Appearance.Transparency")
 
     timeout = kcfg.get("popupIdleTimeoutSeconds")
-    if isinstance(timeout, int):
+    if _is_int(timeout):
         appearance["PopupTimeout"] = timeout
         applied.append("Appearance.PopupTimeout")
 
@@ -520,7 +574,12 @@ def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
         hotkeys_sec["EnableHotKeys"] = v
         applied.append("HotKeys.EnableHotKeys")
 
-    for binding in kcfg.get("hotkeys") or []:
+    kt_hotkeys = kcfg.get("hotkeys")
+    if not isinstance(kt_hotkeys, list):
+        kt_hotkeys = []          # string/dict hotkeys: no bindings, no crash
+    for binding in kt_hotkeys:
+        # Per-binding isolation: a string/garbage binding is skipped,
+        # the remaining bindings still migrate.
         if not isinstance(binding, dict):
             continue
         action = binding.get("action")
@@ -528,11 +587,13 @@ def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
         if not py_names:
             continue
         key_code = binding.get("keyCode")
-        mods = binding.get("modifiers")
-        if not isinstance(mods, int):
-            mods = 0
+        mods = binding.get("modifiers", 0)
+        if not _is_int(key_code) or not _is_int(mods):
+            continue             # confused binding: leave Python side alone
         enabled = binding.get("isEnabled", True)
-        if not isinstance(key_code, int) or key_code == 0 or not enabled:
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() not in ("false", "0", "no", "")
+        if key_code == 0 or not enabled:
             dword = 0
         else:
             py_mods = 0
@@ -546,8 +607,10 @@ def _apply_kotlin_to_options(kcfg: dict, options: dict) -> list:
         # both apps (native's "Double Ctrl" is not the HotKeyMainWindow dword),
         # so it is preserved as the dword's "Double" prefix bit. An omitted
         # flag means the Kotlin default (enabled), not disabled.
-        if action == "SHOW_MAIN_WINDOW" and binding.get(
-                "isDoubleCtrlEnabled", True):
+        dbl = binding.get("isDoubleCtrlEnabled", True)
+        if isinstance(dbl, str):
+            dbl = dbl.strip().lower() not in ("false", "0", "no", "")
+        if action == "SHOW_MAIN_WINDOW" and dbl:
             dword |= 0x8000
         for py_name in py_names:
             hotkeys_sec[py_name] = dword
@@ -667,10 +730,16 @@ def _apply_options_to_kotlin(options: dict, kcfg: dict) -> list:
     """Merge mapped Options.json fields into a Kotlin Configuration dict."""
     applied = []
 
-    general = options.get("General") or {}
-    appearance = options.get("Appearance") or {}
-    hotkeys_sec = options.get("HotKeys") or {}
-    autodetect = options.get("AutoDetection") or {}
+    if not isinstance(options, dict) or not isinstance(kcfg, dict):
+        return []
+    general = options.get("General")
+    general = general if isinstance(general, dict) else {}
+    appearance = options.get("Appearance")
+    appearance = appearance if isinstance(appearance, dict) else {}
+    hotkeys_sec = options.get("HotKeys")
+    hotkeys_sec = hotkeys_sec if isinstance(hotkeys_sec, dict) else {}
+    autodetect = options.get("AutoDetection")
+    autodetect = autodetect if isinstance(autodetect, dict) else {}
 
     # ---- General ----
     if "LocaleFoderName" in general:
@@ -687,11 +756,12 @@ def _apply_options_to_kotlin(options: dict, kcfg: dict) -> list:
 
     font_name = general.get("FontName")
     font_size = general.get("TextSize")
-    if isinstance(font_name, str) or isinstance(font_size, int):
-        font = dict(kcfg.get("uiFontConfig") or {})
+    if isinstance(font_name, str) or _is_int(font_size):
+        existing_font = kcfg.get("uiFontConfig")
+        font = dict(existing_font) if isinstance(existing_font, dict) else {}
         if isinstance(font_name, str):
             font["name"] = font_name
-        if isinstance(font_size, int) and font_size > 0:
+        if _is_int(font_size) and font_size > 0:
             font["size"] = font_size
         kcfg["uiFontConfig"] = font
         applied.append("General.FontName/TextSize")
@@ -730,7 +800,9 @@ def _apply_options_to_kotlin(options: dict, kcfg: dict) -> list:
             ("ShowStatusBar", "isStatusBarVisible")):
         if py_key in general and isinstance(general.get(py_key), bool):
             if toolbar is None:
-                toolbar = dict(kcfg.get("toolbarVisibility") or {})
+                existing_tb = kcfg.get("toolbarVisibility")
+                toolbar = (dict(existing_tb)
+                           if isinstance(existing_tb, dict) else {})
             toolbar[kt_key] = general[py_key]
             kcfg["toolbarVisibility"] = toolbar
             applied.append("General." + py_key)
@@ -749,7 +821,8 @@ def _apply_options_to_kotlin(options: dict, kcfg: dict) -> list:
             kcfg[kt_key] = appearance[py_key]
             applied.append("Appearance." + py_key)
 
-    if "Transparency" in appearance:
+    if "Transparency" in appearance and not isinstance(
+            appearance["Transparency"], bool):
         try:
             alpha = int(appearance["Transparency"])
         except Exception:
@@ -780,14 +853,21 @@ def _apply_options_to_kotlin(options: dict, kcfg: dict) -> list:
     wanted = {}
     for py_name, action in _PY_TO_KT_ACTION.items():
         raw = hotkeys_sec.get(py_name)
-        if not isinstance(raw, int):
+        if not _is_int(raw):
+            # A string/dict binding on the Python side is skipped in
+            # isolation; config.sanitize normally coerces it earlier.
             continue
         key_code, mods, dbl = _hotkey_dword_to_binding(raw)
         if action not in wanted or (wanted[action][0] == 0 and key_code != 0):
             wanted[action] = (key_code, mods, dbl)
 
     if wanted:
-        bindings = list(kcfg.get("hotkeys") or [])
+        raw_bindings = kcfg.get("hotkeys")
+        # Per-binding isolation on the Kotlin side too: keep dict
+        # bindings, drop string/garbage entries instead of carrying
+        # them into the rewritten configuration.
+        bindings = ([b for b in raw_bindings if isinstance(b, dict)]
+                    if isinstance(raw_bindings, list) else [])
         seen = set()
         for binding in bindings:
             if not isinstance(binding, dict):
@@ -829,7 +909,7 @@ def _apply_options_to_kotlin(options: dict, kcfg: dict) -> list:
     # A Kotlin config that never wrote "hotkeys" decodes to an empty list
     # (the companion default is NOT applied on absent fields), leaving the
     # app with no bindings at all. Seed the documented defaults instead.
-    if "hotkeys" not in kcfg:
+    if not isinstance(kcfg.get("hotkeys"), list):
         kcfg["hotkeys"] = _kt_default_hotkeys()
         applied.append("HotKeys.defaults")
 
@@ -866,12 +946,34 @@ def _backup(path: str) -> str | None:
         return None
 
 
-def _touch(path: str) -> None:
+def _touch(path: str) -> bool:
     try:
         with open(path, "w"):
             pass
+        return True
     except Exception:
-        pass
+        return False
+
+
+def _read_options_raw(opts_path):
+    """(options_dict|None, corrupt_bool) reading Options.json WITHOUT
+    config.load's quarantine/defaults side effects.
+
+    Migration must never overwrite an existing Options.json it could
+    not parse: config.load would quarantine it and hand back defaults,
+    and merging Kotlin settings into defaults then saving would
+    destroy every Python-only section. So the raw file is checked
+    first; corrupt means abort, target untouched, retryable."""
+    try:
+        with open(opts_path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None, False
+    except Exception:
+        return None, True
+    if not isinstance(data, dict):
+        return None, True
+    return data, False
 
 
 def migrate_if_needed(options_path: str | None = None) -> dict:
@@ -879,20 +981,27 @@ def migrate_if_needed(options_path: str | None = None) -> dict:
 
     Returns a report dict (``{"from_kotlin": bool, "to_kotlin": bool,
     "applied": [...], "skipped": reason|None}``). Key names only -- never
-    values. Safe to call repeatedly: a process-level guard plus the marker
-    files make it run at most once per install.
-    """
+    values. Safe to call repeatedly: marker files make it one-time per
+    install, and the process guard is set ONLY on a terminal outcome
+    (migrated + markers written, or markers already present). A
+    corrupt source, an unreadable file, or a failed write leaves both
+    files untouched, writes no markers, and stays retryable -- the
+    next call (same process or next launch) tries again."""
     global _DONE
     if _DONE:
         return {"skipped": "already-run-this-process"}
-    _DONE = True
 
     report = {"from_kotlin": False, "to_kotlin": False, "applied": [], "skipped": None}
     try:
-        return _migrate(options_path, report)
+        result = _migrate(options_path, report)
     except Exception as exc:  # never break config.load()
         report["skipped"] = "error: %s" % type(exc).__name__
+        report["from_kotlin"] = False
+        report["to_kotlin"] = False
         return report
+    if result.get("skipped") in (None, "markers-present"):
+        _DONE = True
+    return result
 
 
 def _migrate(options_path, report):
@@ -915,27 +1024,46 @@ def _migrate(options_path, report):
         report["skipped"] = "no-settings-on-either-side"
         return report
 
+    # Existing Options.json must parse as a dict before ANY direction
+    # runs: corrupt -> abort untouched (config.load will quarantine
+    # it for the app itself; migration must not be the thing that
+    # overwrites it, nor push defaults over a good Kotlin config).
+    options_raw = None
+    if opts_exists:
+        options_raw, corrupt = _read_options_raw(opts_path)
+        if corrupt:
+            report["skipped"] = "options-corrupt"
+            return report
+
     entries = None
     kcfg = None
     if pb_exists:
         try:
-            entries, kconfig_json = _read_datastore(pb_path)
+            entries, kconfig_json, present, is_string = \
+                _read_datastore_state(pb_path)
         except Exception:
-            # An unreadable DataStore must not be overwritten blindly; the
-            # Kotlin app itself recovers such files to defaults + backup.
+            # An unreadable/corrupt DataStore must not be overwritten
+            # blindly; abort untouched and retryable.
             report["skipped"] = "datastore-unreadable"
             return report
-        if kconfig_json:
+        if present:
+            if not is_string or not kconfig_json:
+                report["skipped"] = "datastore-corrupt"
+                return report
             try:
                 parsed = json.loads(kconfig_json)
-                if isinstance(parsed, dict):
-                    kcfg = parsed
             except ValueError:
-                kcfg = None
+                parsed = None
+            if not isinstance(parsed, dict):
+                # Present-but-unparseable configuration_json is corrupt
+                # Kotlin data, NOT "no Kotlin side": pushing Python
+                # settings over it would destroy it. Abort untouched.
+                report["skipped"] = "datastore-corrupt"
+                return report
+            kcfg = parsed
 
-    # A preferences_pb without a parseable configuration_json means the Kotlin
-    # app never saved settings (it would read defaults anyway), so it counts
-    # as "no Kotlin side" rather than as newer Kotlin data.
+    # A preferences_pb without configuration_json means the Kotlin app
+    # never saved settings, so it counts as "no Kotlin side".
     kotlin_has_config = kcfg is not None
 
     # ---- decide direction: newer mtime wins; missing side loses ----
@@ -945,45 +1073,48 @@ def _migrate(options_path, report):
     )
 
     if kotlin_wins:
-        # Kotlin -> Python
-        if opts_exists:
-            try:
-                options = _cfg.load(opts_path)
-            except Exception:
-                options = _cfg.default_config()
-        else:
-            options = _cfg.default_config()
-
+        # Kotlin -> Python. Merge into the sanitised existing options
+        # (or defaults when there is no file yet); save is atomic, so
+        # a failure leaves the original Options.json untouched.
+        options = (_cfg.sanitize_config(options_raw)
+                   if options_raw is not None else _cfg.default_config())
         applied = _apply_kotlin_to_options(kcfg, options)
-        _backup(opts_path)
+        if isinstance(options.get("HotKeys"), dict):
+            _cfg.backfill_hotkeys(options["HotKeys"])
+        if opts_exists and _backup(opts_path) is None:
+            report["skipped"] = "backup-failed"
+            return report
         _cfg.save(options, opts_path)
         report["from_kotlin"] = True
         report["applied"] = applied
-        # The Kotlin file already holds the superset (it was newer); pushing
-        # the merged result back would only add rounding drift, so both
-        # markers are written: the cross-app decision is resolved.
-        _touch(from_marker)
-        _touch(to_marker)
+        # The Kotlin file already holds the superset (it was newer);
+        # both markers record that the decision is resolved. If a
+        # marker cannot be written, say so and stay retryable rather
+        # than claiming a clean one-time migration.
+        if not (_touch(from_marker) and _touch(to_marker)):
+            report["skipped"] = "marker-write-failed"
         return report
 
     # Python -> Kotlin (options newer, or the only side that exists)
-    try:
-        options = _cfg.load(opts_path)
-    except Exception:
-        options = _cfg.default_config()
+    options = (_cfg.sanitize_config(options_raw)
+               if options_raw is not None else _cfg.default_config())
 
     if kcfg is None:
         kcfg = _fresh_kotlin_config()
 
+    if isinstance(options.get("HotKeys"), dict):
+        _cfg.backfill_hotkeys(options["HotKeys"])
     applied = _apply_options_to_kotlin(options, kcfg)
     new_json = json.dumps(kcfg, ensure_ascii=False, separators=(",", ":"))
     if pb_exists:
-        _backup(pb_path)
+        if _backup(pb_path) is None:
+            report["skipped"] = "backup-failed"
+            return report
         _write_datastore(pb_path, entries, new_json)
     else:
         _write_datastore(pb_path, [], new_json)
     report["to_kotlin"] = True
     report["applied"] = applied
-    _touch(from_marker)
-    _touch(to_marker)
+    if not (_touch(from_marker) and _touch(to_marker)):
+        report["skipped"] = "marker-write-failed"
     return report

@@ -18,6 +18,8 @@ Only strings are stored, like upstream's ``SecretStore.put``.
 """
 import json
 import os
+import time
+import uuid
 
 from qtranslate.platforms import app_data_dir
 
@@ -106,19 +108,60 @@ def _chmod_private(path):
         pass
 
 
-def _load(path=None):
-    """The whole secret map; {} on any read problem."""
+def _quarantine_corrupt(path):
+    """Rename a corrupt secrets file aside, uniquely. The original
+    bytes (which may still hold recoverable credentials) are preserved
+    instead of being silently overwritten by the next ``set`` of an
+    empty map. Never overwrites an earlier quarantine."""
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    for _ in range(100):
+        dest = "%s.corrupt-%s-%s" % (path, stamp, uuid.uuid4().hex[:8])
+        if os.path.exists(dest):
+            continue
+        try:
+            os.replace(path, dest)
+            _chmod_private(dest)
+            return dest
+        except OSError:
+            return None
+    return None
+
+
+def _load_state(path=None):
+    """(secret map, status) -- status ok|missing|corrupt|unreadable.
+
+    A missing file is a fresh store. A CORRUPT file (unparseable, not
+    a JSON object, or holding non-string values) is quarantined aside
+    with a unique timestamped name and the store starts empty -- the
+    alternative, returning {} while leaving the corrupt file in place,
+    meant the next ``set`` overwrote it and destroyed whatever was
+    recoverable. A transient OS read error does NOT quarantine (the
+    file may be fine) and also does not get overwritten blindly by
+    callers that check: ``set``/``delete`` re-load under the lock, and
+    a still-unreadable file fails their save the same way."""
     if path is None:
         path = DEFAULT_PATH
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-    except Exception:
-        return {}
-    if not isinstance(data, dict):
-        return {}
+    except FileNotFoundError:
+        return {}, "missing"
+    except (ValueError, UnicodeDecodeError):
+        _quarantine_corrupt(path)
+        return {}, "corrupt"
+    except OSError:
+        return {}, "unreadable"
+    if not isinstance(data, dict) or any(
+            not isinstance(v, str) for v in data.values()):
+        _quarantine_corrupt(path)
+        return {}, "corrupt"
     _chmod_private(path)
-    return {str(k): v for k, v in data.items() if isinstance(v, str)}
+    return {str(k): v for k, v in data.items()}, "ok"
+
+
+def _load(path=None):
+    """The whole secret map; {} on any read problem (see _load_state)."""
+    return _load_state(path)[0]
 
 
 def _save(data, path=None):
@@ -149,7 +192,11 @@ def set(key, value, path=None):
     from qtranslate import atomic_io as _aio
     real = DEFAULT_PATH if path is None else path
     with _aio.locked(real):
-        data = _load(real)
+        data, status = _load_state(real)
+        if status == "unreadable":
+            # The file exists but could not be read; overwriting it
+            # with a one-key map would destroy every other secret.
+            raise OSError("secrets store unreadable; refusing to overwrite")
         data[key] = value
         _save(data, real)
     return value
@@ -162,7 +209,9 @@ def delete(key, path=None):
     from qtranslate import atomic_io as _aio
     real = DEFAULT_PATH if path is None else path
     with _aio.locked(real):
-        data = _load(real)
+        data, status = _load_state(real)
+        if status == "unreadable":
+            raise OSError("secrets store unreadable; refusing to overwrite")
         if key in data:
             del data[key]
             _save(data, real)

@@ -253,6 +253,20 @@ def copy_selection(backend=None, send=None, read=None, sequence=None,
         except Exception:
             pass
         raise
+    # Pin the intermediate clipboard content as OURS before restoring:
+    # restore() only overwrites content it can prove is ours (this
+    # captured copy, the snapshot itself, or our own write), so a
+    # newer copy the user made in the meantime is preserved instead
+    # of being clobbered by the snapshot. Only when the copy provably
+    # landed ("ok"/"empty-read") is the current content ours to pin;
+    # on a failed capture the clipboard should still hold the
+    # snapshot, and anything else there is the user's. No-op for
+    # injected snapshot seams (the token is not a real snapshot).
+    if _LAST_REASON in ("ok", "empty-read"):
+        try:
+            clipboard.note_own_clipboard(snap, out)
+        except Exception:
+            pass
     if not _restore_with_retry(restore, snap, sleep):
         # .tmp SelectionCapture: the copy landed but the user's
         # clipboard could not be put back -- fail CLOSED. Returning the

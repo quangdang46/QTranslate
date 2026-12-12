@@ -46,7 +46,9 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
+import threading
 
 # SDK contract version this runtime implements. ``EXTENSION_SDK.md`` §4:
 # ``sdk_version`` is a compatibility gate, so only the major must match.
@@ -102,9 +104,63 @@ HOSTED_CAPABILITIES = frozenset((
 _REQUIRED_FIELDS = ("id", "name", "version", "sdk_version", "entrypoint",
                     "capabilities")
 
+# Install-time size caps (``install_folder``). An extension folder is
+# copied into the per-user extensions dir, so an unbounded source (a
+# stray home directory, a disk image's contents) must be refused
+# BEFORE anything is copied rather than filling the disk. Generous
+# enough for bundled assets/models, small enough to catch accidents.
+# Read as module globals at call time so tests can shrink them.
+MAX_EXTENSION_FILE_BYTES = 16 * 1024 * 1024      # per file
+MAX_EXTENSION_TOTAL_BYTES = 64 * 1024 * 1024     # whole folder
+MAX_EXTENSION_FILES = 4096                       # regular files
+MAX_MANIFEST_BYTES = 1024 * 1024                 # manifest.json alone
+
+# Names extensions have registered in this process, per surface
+# (casefolded). A manager constructed after an earlier one committed
+# extension entries into the live tables must not mistake those names
+# for core names -- they are extension names, re-registerable by
+# their owner on reload. Core baselines subtract this set.
+_EXT_REGISTERED_NAMES = {
+    "providers": set(), "themes": set(),
+    "DICT_EXT": set(), "TTS_EXT": set(), "OCR_EXT": set(),
+    "SPELL_EXT": set(), "WORKFLOW_EXT": set(),
+}
+
+# Which manifest capability each ``register_*`` needs. The rest of the
+# API (settings, secrets, events, notify, http, lifecycle hooks,
+# read-only host info) is the baseline every loaded extension gets --
+# it is scoped to the extension's own id/section either way. Only the
+# surfaces that write into shared dispatch tables are gated, because
+# those are what ``capabilities`` promises the user the extension does.
+_REGISTER_CAPABILITIES = {
+    "register_provider": "provider",
+    "register_theme": "theme",
+    "register_ui": "ui",
+    "register_dictionary": "dictionary",
+    "register_tts": "tts",
+    "register_ocr": "ocr",
+    "register_spell": "spell",
+    "register_workflow": "workflow",
+}
+
 
 class ManifestError(Exception):
     """A manifest failed validation; the extension is disabled (§7)."""
+
+
+class ExtensionRevokedError(RuntimeError):
+    """A held ``ExtensionAPI`` was used after its extension stopped.
+
+    Raised when the extension was disabled/uninstalled, its load
+    failed, or its ``register`` outlived the load timeout. The check
+    runs inside every API method (not by swapping attributes on the
+    instance), so a bound method captured before the revocation --
+    ``reg = api.register_provider`` -- is revoked too.
+    """
+
+
+class CapabilityError(RuntimeError):
+    """An extension used a ``register_*`` its manifest did not declare."""
 
 
 def _sdk_major(value):
@@ -132,6 +188,12 @@ def validate(data):
     for key in ("id", "name", "version"):
         if not isinstance(data[key], str) or not data[key].strip():
             raise ManifestError("%s must be a non-empty string" % key)
+    # The id becomes a folder/module/data-dir name in several places;
+    # a separator or dot-segment in it is a path traversal, not an id.
+    if ("/" in data["id"] or "\\" in data["id"] or "\x00" in data["id"]
+            or data["id"].strip() in (".", "..")):
+        raise ManifestError("id %r is not a usable extension id"
+                            % (data["id"],))
     if _sdk_major(data["sdk_version"]) != SDK_MAJOR:
         raise ManifestError(
             "sdk_version %r is incompatible with SDK %s"
@@ -167,6 +229,12 @@ def validate(data):
 def read_manifest(folder):
     """Read + validate ``folder/manifest.json``; raises ``ManifestError``."""
     path = os.path.join(folder, "manifest.json")
+    try:
+        if os.path.getsize(path) > MAX_MANIFEST_BYTES:
+            raise ManifestError(
+                "manifest.json exceeds %d bytes" % MAX_MANIFEST_BYTES)
+    except OSError as exc:
+        raise ManifestError("cannot read manifest.json: %s" % (exc,))
     try:
         with open(path, encoding="utf-8") as handle:
             raw = json.load(handle)
@@ -389,8 +457,12 @@ _API_METHODS = (
 
 
 def _seal_api(api):
-    """Make every public method on ``api`` raise -- used when register()
-    outlives its timeout so late writes cannot leak past the rollback."""
+    """Make every public method on ``api`` raise -- belt-and-braces for
+    a register() that outlives its timeout. The real revocation is the
+    generation check inside ``ExtensionAPI`` (it also catches bound
+    methods captured before the timeout and the ``data_dir``
+    property, which attribute sealing cannot reach); this covers
+    duck-typed injected APIs that have no generation check."""
     def _dead(*a, **k):
         raise RuntimeError("extension timed out during register()")
     for name in _API_METHODS:
@@ -408,13 +480,27 @@ class ExtensionAPI:
     ``api.register_provider(name, fn, replaces=…)``.
     """
 
-    def __init__(self, manager, ext_id=None):
+    def __init__(self, manager, ext_id=None, capabilities=None,
+                 generation=None):
         self._manager = manager
         # The extension this API was handed to. ``load_dir`` sets it
         # before each folder's ``register`` runs, so ``get_setting`` /
         # ``set_setting`` land in THAT extension's own section and one
         # extension can never read or write another's.
         self._ext_id = ext_id
+        # Declared manifest capabilities (None = host-constructed API,
+        # ungated) and the load generation this API was issued for.
+        # Every method re-checks both through the manager, so disabling
+        # the extension revokes this object -- including bound methods
+        # captured earlier -- and a timed-out load's generation stays
+        # revoked even if the extension is later re-enabled.
+        self._capabilities = (frozenset(capabilities)
+                              if capabilities is not None else None)
+        self._generation = generation
+
+    def _check(self, capability=None):
+        """Raise if this API is revoked or lacks ``capability``."""
+        self._manager._check_api(self, capability)
 
     def get_setting(self, key, default=None):
         """Read THIS extension's persisted setting (Options.json).
@@ -423,6 +509,7 @@ class ExtensionAPI:
         app's own keys are unreachable through this surface, which is
         the point: an extension customises itself, not the host.
         """
+        self._check()
         return self._manager.get_setting(self._ext_id, key, default)
 
     def set_setting(self, key, value):
@@ -433,6 +520,7 @@ class ExtensionAPI:
         to catch, because ``register`` failing disables the extension
         (§7) and a broken save must not do that silently mid-run.
         """
+        self._check()
         return self._manager.set_setting(self._ext_id, key, value)
 
     def on(self, event, fn):
@@ -443,12 +531,22 @@ class ExtensionAPI:
         an unknown name is refused HERE rather than silently never
         firing. A raising listener is skipped, never fatal (§7).
         """
-        return self._manager.add_listener(self._ext_id, event, fn)
+        with self._manager._lock:
+            self._check()
+            return self._manager.add_listener(self._ext_id, event, fn)
 
     def register_provider(self, name, fn, replaces=None):
-        out = self._manager.register(name, fn, replaces=replaces)
-        self._manager._own(self._ext_id, "provider", name, fn, replaces)
-        return out
+        # Check + write + ownership under the manager lock: a load
+        # timeout revoking this generation either happens entirely
+        # before the write (the check raises) or entirely after it
+        # (the rollback snapshot removes it) -- never in between.
+        with self._manager._lock:
+            self._check("provider")
+            out = self._manager.register(name, fn, replaces=replaces,
+                                         owner=self._ext_id)
+            self._manager._own(self._ext_id, "provider", name, fn,
+                               replaces)
+            return out
 
     def register_theme(self, name, record, replaces=None):
         """Register a theme colour record (Slice 9a).
@@ -460,9 +558,13 @@ class ExtensionAPI:
         ``replaces`` names a built-in theme id; enabling it is the
         caller's decision (D18), never implicit.
         """
-        out = self._manager.register_theme(name, record, replaces=replaces)
-        self._manager._own(self._ext_id, "theme", name, record, replaces)
-        return out
+        with self._manager._lock:
+            self._check("theme")
+            out = self._manager.register_theme(
+                name, record, replaces=replaces, owner=self._ext_id)
+            self._manager._own(self._ext_id, "theme", name, record,
+                               replaces)
+            return out
 
     def register_ui(self, kind, slot, contribution, replaces=None):
         """Register a UI contribution (menu / panel / popup slot).
@@ -482,11 +584,13 @@ class ExtensionAPI:
         # verbatim (2026-10-24).
         manifest = self._manager._manifests.get(self._ext_id) or {}
         label = str(manifest.get("name") or self._ext_id or "")
-        out = self._manager.register_ui(kind, slot, contribution,
-                                        replaces=replaces, label=label,
-                                        owner=self._ext_id)
-        self._manager._own(self._ext_id, "ui", kind, slot, label)
-        return out
+        with self._manager._lock:
+            self._check("ui")
+            out = self._manager.register_ui(
+                kind, slot, contribution, replaces=replaces,
+                label=label, owner=self._ext_id)
+            self._manager._own(self._ext_id, "ui", kind, slot, label)
+            return out
 
     # ---- the four capability tables -----------------------------------
     # Each registers into a live table the app reads, the same way
@@ -496,39 +600,62 @@ class ExtensionAPI:
 
     def register_dictionary(self, name, fn, replaces=None):
         """``fn(word, src, tgt)`` -- a dictionary provider."""
-        out = self._manager.register_dictionary(name, fn,
-                                                replaces=replaces)
-        self._manager._own(self._ext_id, "table", "DICT_EXT", name, fn)
-        return out
+        with self._manager._lock:
+            self._check("dictionary")
+            out = self._manager.register_dictionary(
+                name, fn, replaces=replaces,
+                owner=self._ext_id)
+            self._manager._own(self._ext_id, "table", "DICT_EXT",
+                               name, fn)
+            return out
 
     def register_tts(self, name, fn, replaces=None):
         """``fn(text, lang, slow=False)`` -- a speech backend."""
-        out = self._manager.register_tts(name, fn, replaces=replaces)
-        self._manager._own(self._ext_id, "table", "TTS_EXT", name, fn)
-        return out
+        with self._manager._lock:
+            self._check("tts")
+            out = self._manager.register_tts(
+                name, fn, replaces=replaces,
+                owner=self._ext_id)
+            self._manager._own(self._ext_id, "table", "TTS_EXT",
+                               name, fn)
+            return out
 
     def register_ocr(self, name, fn, replaces=None):
         """``fn(image_bytes, lang, api_key) -> str`` -- a text recogniser."""
-        out = self._manager.register_ocr(name, fn, replaces=replaces)
-        self._manager._own(self._ext_id, "table", "OCR_EXT", name, fn)
-        return out
+        with self._manager._lock:
+            self._check("ocr")
+            out = self._manager.register_ocr(
+                name, fn, replaces=replaces,
+                owner=self._ext_id)
+            self._manager._own(self._ext_id, "table", "OCR_EXT",
+                               name, fn)
+            return out
 
     def register_spell(self, name, fn, replaces=None):
         """``fn(text, lang) -> list`` -- a spell suggester."""
-        out = self._manager.register_spell(name, fn, replaces=replaces)
-        self._manager._own(self._ext_id, "table", "SPELL_EXT", name, fn)
-        return out
+        with self._manager._lock:
+            self._check("spell")
+            out = self._manager.register_spell(
+                name, fn, replaces=replaces,
+                owner=self._ext_id)
+            self._manager._own(self._ext_id, "table", "SPELL_EXT",
+                               name, fn)
+            return out
 
     def register_workflow(self, name, fn, replaces=None):
         """``fn(text, src, tgt) -> text`` -- runs after a translation."""
-        out = self._manager.register_workflow(name, fn,
-                                              replaces=replaces)
-        self._manager._own(self._ext_id, "table", "WORKFLOW_EXT",
-                           name, fn)
-        return out
+        with self._manager._lock:
+            self._check("workflow")
+            out = self._manager.register_workflow(
+                name, fn, replaces=replaces,
+                owner=self._ext_id)
+            self._manager._own(self._ext_id, "table", "WORKFLOW_EXT",
+                               name, fn)
+            return out
 
     def get_hotkeys(self):
         """Expose the hotkey table (name -> combo string) for extensions."""
+        self._check()
         try:
             from qtranslate import config as _C
             out = {}
@@ -544,6 +671,7 @@ class ExtensionAPI:
 
     def get_hotkey_info(self):
         """Expose full hotkey info (name -> {combo, code}) for extensions."""
+        self._check()
         try:
             from qtranslate import config as _C
             out = {}
@@ -561,6 +689,7 @@ class ExtensionAPI:
 
     def get_tray_icons(self):
         """Expose tray icon assets (available service/UI icons) for extensions."""
+        self._check()
         try:
             import os
             base = os.path.dirname(os.path.abspath(__file__))
@@ -580,6 +709,7 @@ class ExtensionAPI:
 
     def get_services(self):
         """Expose available translation services."""
+        self._check()
         try:
             from qtranslate import registry as _RG
             from qtranslate import config as _C
@@ -597,6 +727,7 @@ class ExtensionAPI:
 
     def get_languages(self):
         """Expose supported languages."""
+        self._check()
         try:
             from qtranslate import languages as _L
             return {"langs": list(getattr(_L, "LANGS", [])),
@@ -632,6 +763,7 @@ class ExtensionAPI:
 
     def get_config(self, section=None, key=None, default=None):
         """Read app config (read-only, secrets redacted)."""
+        self._check()
         try:
             from qtranslate import config as _C
             cfg = _C.load()
@@ -649,6 +781,7 @@ class ExtensionAPI:
 
     def get_app_info(self):
         """Expose basic app info."""
+        self._check()
         return {
             "version": "6.10.0",
             "name": "QTranslate",
@@ -675,6 +808,7 @@ class ExtensionAPI:
         ``plugins_data/<pluginId>``. Created on first access and unique
         per extension id; the extension must keep its files inside it.
         """
+        self._check()
         return self._manager.data_dir_for(self._ext_id)
 
     def notify(self, severity="info", title="", message=""):
@@ -686,6 +820,7 @@ class ExtensionAPI:
         module and no registered hook this is an honest no-op (False) --
         extensions must not treat notification as guaranteed delivery.
         """
+        self._check()
         return self._manager.notify(self._ext_id, severity, title,
                                     message)
 
@@ -698,6 +833,7 @@ class ExtensionAPI:
         HTTP errors raise ``urllib.error.HTTPError`` after retries --
         the extension catches what it cares about.
         """
+        self._check()
         return self._manager.http_request("GET", url, headers=headers,
                                           timeout=timeout)[1]
 
@@ -710,6 +846,7 @@ class ExtensionAPI:
         (``json`` wins over ``data`` when both are given). Same return
         and error contract as :meth:`http_get`.
         """
+        self._check()
         return self._manager.http_request(
             "POST", url, data=data, headers=headers, json_body=json,
             timeout=timeout)[1]
@@ -730,15 +867,21 @@ class ExtensionAPI:
 
     def on_load(self, fn):
         """``fn(api)`` after each successful load/enable of this ext."""
-        return self._manager.add_hook(self._ext_id, "load", fn)
+        with self._manager._lock:
+            self._check()
+            return self._manager.add_hook(self._ext_id, "load", fn)
 
     def on_unload(self, fn):
         """``fn(api)`` when this extension is disabled."""
-        return self._manager.add_hook(self._ext_id, "unload", fn)
+        with self._manager._lock:
+            self._check()
+            return self._manager.add_hook(self._ext_id, "unload", fn)
 
     def on_settings_changed(self, fn):
         """``fn(key, value)`` after a successful ``set_setting``."""
-        return self._manager.add_hook(self._ext_id, "settings", fn)
+        with self._manager._lock:
+            self._check()
+            return self._manager.add_hook(self._ext_id, "settings", fn)
 
     # ---- credentials (upstream PluginContext.secrets / SecretStore) ---
     #
@@ -756,6 +899,7 @@ class ExtensionAPI:
         Returns ``None`` (or ``default``) when unset; secrets written by
         another extension are unreachable -- each id has its own file.
         """
+        self._check()
         return self._manager.secrets_get(self._ext_id, key, default)
 
     def secrets_set(self, key, value):
@@ -767,10 +911,12 @@ class ExtensionAPI:
         atomically with owner-only permissions (0600 where the platform
         honours them).
         """
+        self._check()
         return self._manager.secrets_set(self._ext_id, key, value)
 
     def secrets_delete(self, key):
         """Remove this extension's secret for ``key``; no-op when absent."""
+        self._check()
         return self._manager.secrets_delete(self._ext_id, key)
 
     def secrets_contains(self, key):
@@ -779,6 +925,7 @@ class ExtensionAPI:
         Mirrors upstream's ``SecretStore.contains``: lets an extension
         report "no key configured" without pulling the value into scope.
         """
+        self._check()
         return self._manager.secrets_contains(self._ext_id, key)
 
     # ---- localization (upstream DisplayText resolution) ----------------
@@ -798,6 +945,7 @@ class ExtensionAPI:
         key-addressed) and no ``DisplayText`` object -- ``tr`` is the
         whole contract.
         """
+        self._check()
         return self._manager.ext_translate(self._ext_id, key, fallback,
                                            args)
 
@@ -837,6 +985,19 @@ class ExtensionManager:
         self._owned = {}         # ext_id -> {"providers","replaces_bases",
                                 #   "themes","theme_bases","tables","ui"}
         self._ext_folders = {}   # ext_id -> folder path
+        self._extensions_dir = None
+        # Revocation bookkeeping. ``_ext_live`` is the per-extension
+        # load state an issued API checks on every call; a generation
+        # in ``_revoked_gens`` (failed/timed-out load) is dead forever,
+        # while a plain disable only flips the state to "inactive"
+        # (the API revives if the extension is re-enabled, matching
+        # the lifecycle the Options toggle exposes). ``_lock`` makes
+        # check+register atomic against timeout rollback/disable.
+        self._lock = threading.RLock()
+        self._ext_live = {}      # ext_id -> {"gen", "state"}
+        self._revoked_gens = set()   # {(ext_id, generation)}
+        self._gen_counter = 0
+        self._core_themes = None     # lazy: theme.list_themes()
         self._table_baseline = dict(self._rg.TRANSLATORS)
         for name in self._rg.TRANSLATORS:
             self._providers[name] = self._rg.TRANSLATORS[name]
@@ -889,9 +1050,131 @@ class ExtensionManager:
                 lambda w, sl, tl: _WM.wikipedia_lookup(w, sl or "en"))
         except Exception:
             pass
+        # Core-name baselines: names that existed before any extension
+        # loaded (built-in providers, the DICTS table, the built-in
+        # DICT_EXT contributions above). An extension may override a
+        # provider only by declaring ``replaces=<core id>`` under its
+        # OWN name; registering AS a core name would shadow the
+        # built-in with no declaration and no winner selection, so it
+        # is refused. Casefolded: "Google" is not a distinct service.
+        self._core_providers = (
+            {str(n).casefold() for n in self._table_baseline}
+            - _EXT_REGISTERED_NAMES["providers"])
+        self._core_tables = {}
+        for table_name in ("DICT_EXT", "TTS_EXT", "OCR_EXT",
+                           "SPELL_EXT", "WORKFLOW_EXT"):
+            table = getattr(self._rg, table_name, {}) or {}
+            self._core_tables[table_name] = (
+                {str(n).casefold() for n in table}
+                - _EXT_REGISTERED_NAMES[table_name])
+        dicts = getattr(self._rg, "DICTS", {}) or {}
+        self._core_tables["DICT_EXT"].update(
+            str(n).casefold() for n in dicts)
+        self._core_tables["DICT_EXT"] -= _EXT_REGISTERED_NAMES["DICT_EXT"]
+
+    # -- API revocation / capability gate --------------------------------
+    def _check_api(self, api, capability=None):
+        """Gate every ``ExtensionAPI`` call (see ``ExtensionAPI._check``).
+
+        A host-constructed API (``ext_id=None``) is trusted and
+        ungated. An issued API is valid only while its extension is
+        loading (its own generation) or active; a failed/timed-out
+        generation is revoked permanently, so a late thread waking
+        after a re-enable still cannot register. Capability is the
+        manifest's declared set for the ``register_*`` surfaces.
+        """
+        ext_id = getattr(api, "_ext_id", None)
+        caps = getattr(api, "_capabilities", None)
+        if capability is not None and caps is not None \
+                and capability not in caps:
+            raise CapabilityError(
+                "extension %r did not declare the %r capability in "
+                "its manifest" % (ext_id, capability))
+        if ext_id is None:
+            return
+        gen = getattr(api, "_generation", None)
+        with self._lock:
+            if (ext_id, gen) in self._revoked_gens:
+                raise ExtensionRevokedError(
+                    "extension %r is no longer loaded; its API was "
+                    "revoked" % (ext_id,))
+            live = self._ext_live.get(ext_id)
+            if live is None:
+                if gen is None:
+                    return      # host-constructed for a known id
+                raise ExtensionRevokedError(
+                    "extension %r is no longer loaded; its API was "
+                    "revoked" % (ext_id,))
+            if live["state"] == "inactive":
+                raise ExtensionRevokedError(
+                    "extension %r is disabled; its API was revoked"
+                    % (ext_id,))
+            if live["state"] == "loading" and gen != live["gen"]:
+                raise ExtensionRevokedError(
+                    "extension %r is reloading; this API is stale"
+                    % (ext_id,))
+
+    def _is_active(self, ext_id):
+        live = self._ext_live.get(ext_id)
+        return bool(live and live["state"] == "active")
+
+    def _revoke_generation(self, ext_id, gen):
+        """Permanently kill one load generation (fail/timeout)."""
+        with self._lock:
+            self._revoked_gens.add((ext_id, gen))
+            live = self._ext_live.get(ext_id)
+            if live is not None and live["gen"] == gen:
+                live["state"] = "inactive"
+
+    def _core_theme_names(self):
+        if self._core_themes is None:
+            names = {"default"}
+            try:
+                from qtranslate import theme as _TH
+                names.update(str(n).casefold()
+                             for n in _TH.list_themes())
+            except Exception:               # noqa: BLE001
+                pass
+            self._core_themes = names
+        return self._core_themes
+
+    @staticmethod
+    def _check_name(name, kind):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("%s registration needs a name" % kind)
+        return name
+
+    def _refuse_core_name(self, name, core_names, kind):
+        if str(name).casefold() in core_names:
+            raise ValueError(
+                "%s name %r is a built-in (core) name and cannot be "
+                "shadowed; register under your own name and declare "
+                "replaces=%r to override it" % (kind, name, name))
+
+    def _refuse_other_owner(self, owner, surface, name):
+        """Refuse taking a name another extension already owns.
+
+        ``surface`` is "providers"/"themes" or a dispatch-table name.
+        Re-registering your own name is fine (idempotent reload);
+        silently overwriting another extension's entry is not --
+        discovery order must not pick a winner there either.
+        """
+        if not owner:
+            return
+        for ext_id, slot in self._owned.items():
+            if ext_id == owner:
+                continue
+            if surface in ("providers", "themes"):
+                taken = name in slot[surface]
+            else:
+                taken = name in slot["tables"].get(surface, {})
+            if taken:
+                raise ValueError(
+                    "name %r is already registered by extension %r"
+                    % (name, ext_id))
 
     # -- registration ---------------------------------------------------
-    def register(self, name, fn, replaces=None):
+    def register(self, name, fn, replaces=None, owner=None):
         """Register a provider callable.
 
         ``replaces`` declares an explicit override of a built-in id;
@@ -899,9 +1182,12 @@ class ExtensionManager:
         A broken callable (non-callable) raises and the caller keeps
         the built-in — fail-open at the call site.
         """
+        self._check_name(name, "provider")
+        self._refuse_core_name(name, self._core_providers, "provider")
+        self._refuse_other_owner(owner, "providers", name)
         if not callable(fn):
             raise TypeError("provider %r is not callable" % (name,))
-        if replaces and replaces in self._replaces:
+        if replaces and self._replaces.get(replaces) not in (None, name):
             raise OverrideConflict(
                 "%r and %r both replace %r: the user must pick the winner"
                 % (self._replaces[replaces], name, replaces))
@@ -910,7 +1196,7 @@ class ExtensionManager:
             self._replaces[replaces] = name
         return name
 
-    def register_theme(self, name, record, replaces=None):
+    def register_theme(self, name, record, replaces=None, owner=None):
         """Register a theme record under ``name`` (Slice 9a).
 
         Mirrors ``register``: a non-dict record raises and the caller keeps
@@ -918,9 +1204,13 @@ class ExtensionManager:
         Two extensions claiming the same built-in theme id raises
         ``OverrideConflict`` -- the user must pick the winner (D18).
         """
+        self._check_name(name, "theme")
+        self._refuse_core_name(name, self._core_theme_names(), "theme")
+        self._refuse_other_owner(owner, "themes", name)
         if not isinstance(record, dict):
             raise TypeError("theme %r must be a dict of sections" % (name,))
-        if replaces and replaces in self._theme_replaces:
+        if replaces and self._theme_replaces.get(replaces) \
+                not in (None, name):
             raise OverrideConflict(
                 "%r and %r both replace theme %r: the user must pick the "
                 "winner" % (self._theme_replaces[replaces], name, replaces))
@@ -929,7 +1219,7 @@ class ExtensionManager:
             self._theme_replaces[replaces] = name
         return name
 
-    def _register_in(self, table_name, name, fn):
+    def _register_in(self, table_name, name, fn, owner=None):
         """Put ``fn`` in a live dispatch table and report the winner.
 
         The table is the module-level dict on ``registry`` (DICT_EXT,
@@ -942,48 +1232,52 @@ class ExtensionManager:
         """
         if not callable(fn):
             raise TypeError("%s registration needs a callable" % table_name)
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("registration needs a name")
+        self._check_name(name, table_name)
+        self._refuse_core_name(
+            name, self._core_tables.get(table_name, frozenset()),
+            table_name)
+        self._refuse_other_owner(owner, table_name, name)
         table = getattr(self._rg, table_name)
         table[name] = fn
         return name
 
-    def register_dictionary(self, name, fn, replaces=None):
+    def register_dictionary(self, name, fn, replaces=None, owner=None):
         """A dictionary provider, into ``registry.DICT_EXT``.
 
         ``replaces`` is accepted for signature parity with
-        ``register``/``register_theme`` but is INERT here: the dispatch
-        tables have no built-in ids to override (unlike TRANSLATORS or
-        the theme records), so there is nothing for it to name."""
-        return self._register_in("DICT_EXT", name, fn)
+        ``register``/``register_theme`` but is INERT here: there is no
+        declared-override path for the dispatch tables, and a name
+        that already belongs to a built-in dictionary (``DICTS`` or a
+        core ``DICT_EXT`` entry) is refused rather than shadowed."""
+        return self._register_in("DICT_EXT", name, fn, owner=owner)
 
-    def register_tts(self, name, fn, replaces=None):
+    def register_tts(self, name, fn, replaces=None, owner=None):
         """A speech backend, into ``registry.TTS_EXT``.
 
         ``replaces`` is inert here -- the table has no built-in ids to
         override (see ``register_dictionary``)."""
-        return self._register_in("TTS_EXT", name, fn)
+        return self._register_in("TTS_EXT", name, fn, owner=owner)
 
-    def register_ocr(self, name, fn, replaces=None):
+    def register_ocr(self, name, fn, replaces=None, owner=None):
         """A text recogniser, into ``registry.OCR_EXT``.
 
         ``replaces`` is inert here -- the table has no built-in ids to
         override (see ``register_dictionary``)."""
-        return self._register_in("OCR_EXT", name, fn)
+        return self._register_in("OCR_EXT", name, fn, owner=owner)
 
-    def register_spell(self, name, fn, replaces=None):
+    def register_spell(self, name, fn, replaces=None, owner=None):
         """A spell suggester, into ``registry.SPELL_EXT``.
 
         ``replaces`` is inert here -- the table has no built-in ids to
         override (see ``register_dictionary``)."""
-        return self._register_in("SPELL_EXT", name, fn)
+        return self._register_in("SPELL_EXT", name, fn, owner=owner)
 
-    def register_workflow(self, name, fn, replaces=None):
+    def register_workflow(self, name, fn, replaces=None, owner=None):
         """A post-translation step, into ``registry.WORKFLOW_EXT``.
 
         ``replaces`` is inert here -- the table has no built-in ids to
         override (see ``register_dictionary``)."""
-        return self._register_in("WORKFLOW_EXT", name, fn)
+        return self._register_in("WORKFLOW_EXT", name, fn, owner=owner)
 
     def register_ui(self, kind, slot, contribution, replaces=None,
                     label=None, owner=""):
@@ -999,6 +1293,17 @@ class ExtensionManager:
         if self._ui is None:
             from qtranslate.ui_slots import UISlotRegistry
             self._ui = UISlotRegistry()
+        # Idempotent re-registration (same owner, slot and callable):
+        # a re-enable/reload must not stack duplicate contributions.
+        try:
+            existing = self._ui.entries(kind, slot)
+        except ValueError:
+            existing = []
+        for entry in existing:
+            if entry.get("owner") == owner \
+                    and entry.get("contribution") is contribution \
+                    and (entry.get("replaces") or "") == (replaces or ""):
+                return entry.get("label") or label or ""
         return self._ui.add(kind, slot, contribution, replaces=replaces,
                             label=label, owner=owner)
 
@@ -1081,7 +1386,9 @@ class ExtensionManager:
                              % (event, sorted(KNOWN_EVENTS)))
         if not callable(fn):
             raise TypeError("event listener %r is not callable" % (event,))
-        self._listeners.setdefault(event, []).append((ext_id, fn))
+        slot = self._listeners.setdefault(event, [])
+        if not any(e == ext_id and f is fn for e, f in slot):
+            slot.append((ext_id, fn))
         return event
 
     def listeners(self, event):
@@ -1253,7 +1560,8 @@ class ExtensionManager:
             raise TypeError("lifecycle hook %r is not callable" % (kind,))
         slot = self._hooks.setdefault(
             ext_id, {"load": [], "unload": [], "settings": []})
-        slot[kind].append(fn)
+        if not any(f is fn for f in slot[kind]):
+            slot[kind].append(fn)
         return kind
 
     def _fire_load_hooks(self, ext_id, api):
@@ -1265,6 +1573,9 @@ class ExtensionManager:
         """
         for fn in list((self._hooks.get(ext_id) or {})
                        .get("load", [])):
+            # A generation revoked mid-load (timeout) must not keep
+            # firing hooks on the late thread.
+            self._check_api(api)
             fn(api)
 
     def _fire_unload_hooks(self, ext_id):
@@ -1439,18 +1750,22 @@ class ExtensionManager:
         if kind == "provider":
             name, fn, replaces = args
             slot["providers"][name] = (fn, replaces)
+            _EXT_REGISTERED_NAMES["providers"].add(str(name).casefold())
             if replaces:
                 slot["replaces_bases"].add(replaces)
         elif kind == "theme":
             name, record, replaces = args
             slot["themes"][name] = (record, replaces)
+            _EXT_REGISTERED_NAMES["themes"].add(str(name).casefold())
             if replaces:
                 slot["theme_bases"].add(replaces)
         elif kind == "table":
             table_name, name, fn = args
             slot["tables"].setdefault(table_name, {})[name] = fn
+            _EXT_REGISTERED_NAMES[table_name].add(str(name).casefold())
         elif kind == "ui":
-            slot["ui"].append(args)          # (kind, slot, label)
+            if args not in slot["ui"]:
+                slot["ui"].append(args)      # (kind, slot, label)
 
     def _apply_providers(self, reg, before):
         """The commit() write, shared with _rebuild: providers into the
@@ -1503,18 +1818,37 @@ class ExtensionManager:
         provider the extension owned disappears from the service strip
         and the fallback chain without a restart. Returns True when the
         id was known (loaded or previously disabled this session).
+
+        The API object the extension was handed is revoked as part of
+        this: every method on it (including bound methods captured
+        earlier) raises ``ExtensionRevokedError`` while the extension
+        is disabled, so a background thread the extension spawned
+        cannot keep registering, writing settings/secrets or calling
+        the host after the user switched it off.
         """
-        own = self._owned.pop(ext_id, None)
-        if own is None and ext_id not in self._manifests \
+        if ext_id not in self._owned and ext_id not in self._manifests \
                 and ext_id not in self._ext_folders:
             return False
-        own = own or {"providers": {}, "replaces_bases": set(),
-                      "themes": {}, "theme_bases": set(), "tables": {},
-                      "ui": []}
-        # Upstream's onDisable: the extension's unload hooks run before
+        # Upstream's onDisable: the extension's unload hooks run while
+        # its API is still valid (cleanup may persist state) and before
         # its registrations are removed, fail-open like every hook
-        # except on_load.
+        # except on_load. Ownership is popped only AFTER the hooks, so
+        # anything a hook registers on its way out is removed too.
         self._fire_unload_hooks(ext_id)
+        with self._lock:
+            live = self._ext_live.get(ext_id)
+            if live is not None:
+                live["state"] = "inactive"
+            # Hooks/listeners added during unload do not survive it.
+            self._hooks.pop(ext_id, None)
+            self._ext_apis.pop(ext_id, None)
+            own = self._owned.pop(ext_id, None) or {
+                "providers": {}, "replaces_bases": set(), "themes": {},
+                "theme_bases": set(), "tables": {}, "ui": []}
+            return self._disable_locked(ext_id, own)
+
+    def _disable_locked(self, ext_id, own):
+        """The removal half of ``disable``; caller holds ``_lock``."""
         owned_names = set(own["providers"])
         removed_fns = {fn for fn, _r in own["providers"].values()}
         for name, (fn, _replaces) in own["providers"].items():
@@ -1589,18 +1923,78 @@ class ExtensionManager:
             self._rebuild()
         return outcome
 
+    @staticmethod
+    def _validate_install_tree(src):
+        """Walk an install source; return [(relpath, size), ...].
+
+        Refuses (``ValueError``, before anything is copied): a
+        symlinked source folder, any symlink inside it (file or
+        directory -- a link escaping the folder would copy outside
+        content in, and one pointing inside is still not a regular
+        extension file), non-regular files (fifos/devices/sockets),
+        and anything over the per-file / total / file-count caps.
+        """
+        if not src or not os.path.isdir(src):
+            raise ValueError("extension source %r is not a folder"
+                             % (src,))
+        if os.path.islink(src):
+            raise ValueError(
+                "extension source is a symlink; install the real "
+                "folder instead")
+        files = []
+        total = 0
+        for dirpath, dirnames, filenames in os.walk(src):
+            for dirname in list(dirnames):
+                full = os.path.join(dirpath, dirname)
+                if os.path.islink(full):
+                    raise ValueError(
+                        "extension contains a symlinked directory: %s"
+                        % os.path.relpath(full, src))
+            for filename in filenames:
+                full = os.path.join(dirpath, filename)
+                rel = os.path.relpath(full, src)
+                if os.path.islink(full):
+                    raise ValueError(
+                        "extension contains a symlinked file: %s" % rel)
+                info = os.lstat(full)
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError(
+                        "extension contains a non-regular file: %s"
+                        % rel)
+                if info.st_size > MAX_EXTENSION_FILE_BYTES:
+                    raise ValueError(
+                        "file %s is %d bytes, over the %d-byte "
+                        "per-file install cap"
+                        % (rel, info.st_size,
+                           MAX_EXTENSION_FILE_BYTES))
+                total += info.st_size
+                if total > MAX_EXTENSION_TOTAL_BYTES:
+                    raise ValueError(
+                        "extension is over the %d-byte total install "
+                        "cap" % MAX_EXTENSION_TOTAL_BYTES)
+                files.append((rel, info.st_size))
+                if len(files) > MAX_EXTENSION_FILES:
+                    raise ValueError(
+                        "extension has over %d files"
+                        % MAX_EXTENSION_FILES)
+        return files
+
     def install_folder(self, src, importer=None):
         """Copy an extension folder into the user extensions dir and
         load it live -- the port of upstream's PluginsPanel "Install
         plugin" action (a JAR there, a folder here).
 
-        The manifest is validated BEFORE anything is copied; the copy
-        lands under ``self._extensions_dir`` (unique-ified on a name
-        clash), then goes through the same fail-open ``_load_one`` path
-        startup uses. Returns the load outcome dict, or raises
+        The source tree is validated BEFORE anything is copied:
+        manifest schema, no symlinks anywhere in it, regular files
+        only, and the size caps (``MAX_EXTENSION_*``). The copy lands
+        under ``self._extensions_dir`` (unique-ified on a name clash),
+        then goes through the same fail-open ``_load_one`` path
+        startup uses. A failed copy removes its partial destination.
+        Returns the load outcome dict, or raises
         ``ManifestError``/``ValueError`` for an unusable source.
         """
         import shutil
+        files = self._validate_install_tree(src)
         manifest = read_manifest(src)          # raises ManifestError
         ext_id = manifest["id"]
         if ext_id in self._ext_folders:
@@ -1609,14 +2003,48 @@ class ExtensionManager:
         base = self._extensions_dir
         if not base:
             raise ValueError("No extensions directory configured.")
+        # Copying a folder into itself (or into a child of itself)
+        # would recurse; the destination must not live inside src.
+        src_real = os.path.realpath(src)
+        base_real = os.path.realpath(base)
+        if base_real == src_real or base_real.startswith(
+                src_real + os.sep):
+            raise ValueError(
+                "extensions directory is inside the install source")
         os.makedirs(base, exist_ok=True)
         name = os.path.basename(os.path.normpath(src)) or ext_id
+        if name in (".", "..") or "/" in name or "\\" in name:
+            name = ext_id
         dest = os.path.join(base, name)
         n = 1
-        while os.path.exists(dest):
+        while os.path.exists(dest) or os.path.islink(dest):
             dest = os.path.join(base, "%s-%d" % (name, n))
             n += 1
-        shutil.copytree(src, dest)
+        try:
+            os.makedirs(dest)
+            for rel, _size in files:
+                target = os.path.join(dest, rel)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                # Re-check at copy time: the tree was validated, but
+                # a path swapped for a symlink since then must not
+                # be followed.
+                if os.path.islink(os.path.join(src, rel)):
+                    raise ValueError(
+                        "extension contains a symlinked file: %s"
+                        % rel)
+                shutil.copy2(os.path.join(src, rel), target)
+            # Empty directories are part of the folder layout too.
+            for dirpath, dirnames, _filenames in os.walk(src):
+                for dirname in dirnames:
+                    os.makedirs(
+                        os.path.join(
+                            dest,
+                            os.path.relpath(
+                                os.path.join(dirpath, dirname), src)),
+                        exist_ok=True)
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
         importer = importer or import_entrypoint
         outcome = self._load_one(
             dest, None, importer,
@@ -1626,6 +2054,63 @@ class ExtensionManager:
         if outcome.get("status") == "loaded":
             self._rebuild()
         return outcome
+
+    def uninstall(self, ext_id):
+        """Remove an extension: unregister live, delete its folder.
+
+        The inverse of ``install_folder``. Returns False for an
+        unknown id. Raises ``ValueError`` -- deleting nothing and
+        leaving the extension running -- when the folder is not
+        safely inside the extensions directory (a dev folder loaded
+        from elsewhere, a symlinked folder, or the extensions dir
+        itself): uninstall must never become a recursive delete of a
+        path the manager does not own. The extension's settings and
+        ``data_dir`` are kept, so reinstalling restores them; its
+        entry in ``Extensions.Disabled`` is cleared for the same
+        reason (a reinstall should not come back switched off).
+        """
+        import shutil
+        folder = self._ext_folders.get(ext_id)
+        if folder is None:
+            return False
+        base = self._extensions_dir
+        if not base:
+            raise ValueError("No extensions directory configured.")
+        if os.path.islink(folder):
+            raise ValueError(
+                "extension folder %r is a symlink; refusing to "
+                "uninstall through it" % (folder,))
+        base_real = os.path.realpath(base)
+        folder_real = os.path.realpath(folder)
+        if folder_real == base_real or not folder_real.startswith(
+                base_real + os.sep):
+            raise ValueError(
+                "extension folder %r is not inside the extensions "
+                "directory; refusing to delete it" % (folder,))
+        # Unregister first (revokes the held API, fires on_unload),
+        # then delete. If the delete fails the error propagates and
+        # the folder remains on disk, still discoverable next start.
+        self.disable(ext_id)
+        if os.path.isdir(folder_real):
+            shutil.rmtree(folder_real)
+        with self._lock:
+            self._ext_folders.pop(ext_id, None)
+            self._manifests.pop(ext_id, None)
+            self._ext_live.pop(ext_id, None)
+            self._owned.pop(ext_id, None)
+            self._hooks.pop(ext_id, None)
+            self._ext_apis.pop(ext_id, None)
+            self._last_report = [
+                r for r in self._last_report
+                if r.get("id") != ext_id]
+        try:
+            disabled = read_disabled_extensions()
+            if ext_id in disabled:
+                write_disabled_extensions(
+                    [d for d in disabled if d != ext_id])
+        except Exception:                   # noqa: BLE001
+            pass
+        return True
 
     # -- enablement -----------------------------------------------------
     def enabled(self):
@@ -1872,10 +2357,28 @@ class ExtensionManager:
             winner = self._replaces.pop(base, None)
             if winner is not None:
                 self._providers.pop(winner, None)
+        affected = []
         for outcome, bases in claimed:
             if bases & conflicted:
                 outcome["status"] = "disabled"
                 outcome["reason"] = reason
+                if outcome.get("id"):
+                    affected.append(outcome["id"])
+        # Reported disabled means actually disabled: listeners, table
+        # entries, hooks and the held API go too, not just the
+        # conflicting provider claim. The CLAIMS themselves survive:
+        # they are what the override UI presents for the user to pick
+        # a winner from (D18), and picking one re-enables that side.
+        saved_claims = {base: list(claimants)
+                        for base, claimants in self._claims.items()
+                        if base in conflicted}
+        for ext_id in affected:
+            self.disable(ext_id)
+        for base, claimants in saved_claims.items():
+            kept = self._claims.setdefault(base, [])
+            for ext_id in claimants:
+                if ext_id not in kept:
+                    kept.append(ext_id)
 
     def _saved_veto(self, ext_id, declared_bases, saved):
         """Veto reason if a saved winner pre-empts this extension (D18).
@@ -1912,61 +2415,120 @@ class ExtensionManager:
         ext_id = manifest["id"]
         self._ext_folders[ext_id] = folder
         if disabled and ext_id in disabled:
-            # The user's own switch (Options → Extensions). OFF means the
-            # folder is not even imported: no code runs, no table is
-            # written, and the reason says whose decision it was.
+            # The user's own switch (Options -> Extensions). OFF means
+            # the folder is not even imported: no code runs, no table
+            # is written, and the reason says whose decision it was.
+            # A reload that finds the switch off also turns a running
+            # copy off, instead of leaving it live.
+            if self._is_active(ext_id):
+                self.disable(ext_id)
             return {"path": folder, "id": ext_id, "status": "disabled",
-                    "reason": "user-disabled (Options → Extensions)"}
-        self._manifests[ext_id] = manifest
-        if api is None:
-            api = ExtensionAPI(self, ext_id=ext_id)
+                    "reason": "user-disabled (Options \u2192 Extensions)"}
         veto = self._saved_veto(ext_id, manifest.get("replaces", []), saved)
         if veto is not None:
-            # A saved winner pre-empts this extension (D18); it never reaches
-            # auto-resolution, so discovery order stays irrelevant.
+            # A saved winner pre-empts this extension (D18); it never
+            # reaches auto-resolution, so discovery order stays
+            # irrelevant.
+            if self._is_active(ext_id):
+                self.disable(ext_id)
             return {"path": folder, "id": ext_id, "status": "disabled",
                     "reason": veto}
+        # Reload/re-enable starts from a clean slate: disabling first
+        # removes every prior registration, listener, hook and UI
+        # contribution, so re-registering cannot duplicate them.
+        if self._is_active(ext_id):
+            self.disable(ext_id)
+        self._manifests[ext_id] = manifest
+
+        # Issue this load a generation. The API checks it on every
+        # call; failure/timeout revokes the generation permanently,
+        # so code that finishes late (the timed-out thread finally
+        # waking) cannot register, write settings/secrets, or leak
+        # listeners/hooks past the rollback -- even after a later
+        # successful re-enable under a new generation.
+        with self._lock:
+            self._gen_counter += 1
+            generation = self._gen_counter
+            self._ext_live[ext_id] = {"gen": generation,
+                                      "state": "loading"}
+        capabilities = manifest.get("capabilities") or []
+        if api is None:
+            api = ExtensionAPI(self, ext_id=ext_id,
+                               capabilities=capabilities,
+                               generation=generation)
+        else:
+            # Injected API (tests/host): bind it to this extension and
+            # generation so the same gates apply.
+            try:
+                api._ext_id = ext_id
+                api._capabilities = frozenset(capabilities)
+                api._generation = generation
+            except Exception:               # noqa: BLE001
+                pass
 
         # Snapshot EVERY writable surface before register(api) runs --
         # providers, replaces, themes, the five live registry dispatch
-        # tables, event listeners, UI slots, lifecycle hooks and the
-        # handed-out api.  A failed or timed-out extension must leave
-        # nothing behind (fail-open, §7).
-        snap = {
-            "providers": dict(self._providers),
-            "replaces": dict(self._replaces),
-            "themes": dict(self._themes),
-            "theme_replaces": dict(self._theme_replaces),
-            "tables": {t: dict(getattr(self._rg, t))
-                       for t in ("DICT_EXT", "TTS_EXT", "OCR_EXT",
-                                 "SPELL_EXT", "WORKFLOW_EXT")},
-            "listeners": {e: list(v)
-                          for e, v in self._listeners.items()},
-            "ui": ({k: list(v) for k, v in self._ui._slots.items()}
-                   if self._ui is not None else None),
-            "hooks": {eid: {k: list(v) for k, v in slot.items()}
-                      for eid, slot in self._hooks.items()},
-            "apis": dict(self._ext_apis),
-        }
+        # tables, event listeners, UI slots, lifecycle hooks, claims,
+        # ownership and the handed-out api. A failed or timed-out
+        # extension must leave nothing behind (fail-open, \u00a77).
+        def _owned_copy():
+            return {eid: {
+                "providers": dict(slot["providers"]),
+                "replaces_bases": set(slot["replaces_bases"]),
+                "themes": dict(slot["themes"]),
+                "theme_bases": set(slot["theme_bases"]),
+                "tables": {t: dict(v)
+                           for t, v in slot["tables"].items()},
+                "ui": list(slot["ui"]),
+            } for eid, slot in self._owned.items()}
+
+        with self._lock:
+            snap = {
+                "providers": dict(self._providers),
+                "replaces": dict(self._replaces),
+                "themes": dict(self._themes),
+                "theme_replaces": dict(self._theme_replaces),
+                "tables": {t: dict(getattr(self._rg, t))
+                           for t in ("DICT_EXT", "TTS_EXT", "OCR_EXT",
+                                     "SPELL_EXT", "WORKFLOW_EXT")},
+                "listeners": {e: list(v)
+                              for e, v in self._listeners.items()},
+                "ui": ({k: list(v) for k, v in self._ui._slots.items()}
+                       if self._ui is not None else None),
+                "hooks": {eid: {k: list(v) for k, v in slot.items()}
+                          for eid, slot in self._hooks.items()},
+                "apis": dict(self._ext_apis),
+                "owned": _owned_copy(),
+                "claims": {b: list(v)
+                           for b, v in self._claims.items()},
+            }
 
         def _rollback():
-            self._providers = snap["providers"]
-            self._replaces = snap["replaces"]
-            self._themes = snap["themes"]
-            self._theme_replaces = snap["theme_replaces"]
-            for t, tbl in snap["tables"].items():
-                getattr(self._rg, t).clear()
-                getattr(self._rg, t).update(tbl)
-            self._listeners = snap["listeners"]
-            if snap["ui"] is None:
-                self._ui = None
-            elif self._ui is not None:
-                self._ui._slots = {k: list(v)
-                                   for k, v in snap["ui"].items()}
-            self._hooks = snap["hooks"]
-            self._ext_apis = snap["apis"]
-            self._manifests.pop(ext_id, None)
-            self._owned.pop(ext_id, None)
+            # Revoke FIRST, under the same lock API writes take: a
+            # late registration either completed before this (and the
+            # snapshot restore below removes it) or starts after it
+            # (and its generation check raises). No interleaving
+            # leaves a write behind.
+            with self._lock:
+                self._revoke_generation(ext_id, generation)
+                self._providers = snap["providers"]
+                self._replaces = snap["replaces"]
+                self._themes = snap["themes"]
+                self._theme_replaces = snap["theme_replaces"]
+                for t, tbl in snap["tables"].items():
+                    getattr(self._rg, t).clear()
+                    getattr(self._rg, t).update(tbl)
+                self._listeners = snap["listeners"]
+                if snap["ui"] is None:
+                    self._ui = None
+                elif self._ui is not None:
+                    self._ui._slots = {k: list(v)
+                                       for k, v in snap["ui"].items()}
+                self._hooks = snap["hooks"]
+                self._ext_apis = snap["apis"]
+                self._owned = snap["owned"]
+                self._claims = snap["claims"]
+                self._manifests.pop(ext_id, None)
 
         # The api this load hands out is remembered so ``on_unload``
         # hooks receive it on disable; a failed load rolls it back.
@@ -1974,30 +2536,57 @@ class ExtensionManager:
 
         box = {}
 
+        def _drop_module(register):
+            # A failed/timed-out load must not leave its entrypoint
+            # module in sys.modules. Identity-checked so a late
+            # thread cannot evict a re-enabled load's module.
+            try:
+                mod_name = getattr(register, "__module__", None)
+                if not (isinstance(mod_name, str) and mod_name.startswith(
+                        "qtranslate_ext_")):
+                    return
+                mod = sys.modules.get(mod_name)
+                if mod is not None and getattr(
+                        register, "__globals__", None) is mod.__dict__:
+                    sys.modules.pop(mod_name, None)
+            except Exception:               # noqa: BLE001
+                pass
+
         def _run():
+            register = None
             try:
                 register = importer(folder, manifest)
+                # Import itself may have outlived the timeout: do not
+                # even call register with a revoked generation.
+                self._check_api(api)
                 register(api)
                 # Upstream's onEnable: load hooks run inside the same
                 # timed window as register(), so a raising or hanging
                 # hook fails the load through the normal path.
                 self._fire_load_hooks(ext_id, api)
+                # Finishing after the timeout (having caught the
+                # revocation itself, or never touched the API again)
+                # is still a revoked load: raise so the module is
+                # dropped and nothing is treated as loaded.
+                self._check_api(api)
                 box["ok"] = True
             except BaseException as exc:  # noqa: BLE001
                 box["exc"] = exc
+                if register is not None:
+                    _drop_module(register)
 
-        import threading as _th
-        th = _th.Thread(target=_run, daemon=True,
-                        name="ext-load-%s" % ext_id)
+        th = threading.Thread(target=_run, daemon=True,
+                              name="ext-load-%s" % ext_id)
         th.start()
         th.join(_REGISTER_TIMEOUT_S)
         if th.is_alive():
             # The extension is still running (hung import/register).
-            # Python cannot kill the thread; seal its API so late
-            # registrations raise, roll back everything it already
-            # wrote, and report it disabled.
-            _seal_api(api)
+            # Python cannot kill the thread; revoke its generation
+            # (every API method, bound or not, now raises), seal the
+            # instance as a belt for duck-typed injected APIs, roll
+            # back everything it already wrote, and report disabled.
             _rollback()
+            _seal_api(api)
             return {"path": folder, "id": ext_id, "status": "disabled",
                     "reason": "register() timed out after %ds"
                               % _REGISTER_TIMEOUT_S}
@@ -2007,8 +2596,14 @@ class ExtensionManager:
             return {"path": folder, "id": ext_id,
                     "status": "disabled",
                     "reason": "%s: %s" % (type(exc).__name__, exc)}
-        for base in manifest.get("replaces", []):
-            self._claims.setdefault(base, []).append(ext_id)
+        with self._lock:
+            live = self._ext_live.get(ext_id)
+            if live is not None and live["gen"] == generation:
+                live["state"] = "active"
+            for base in manifest.get("replaces", []):
+                claimants = self._claims.setdefault(base, [])
+                if ext_id not in claimants:
+                    claimants.append(ext_id)
         return {"path": folder, "id": ext_id, "status": "loaded",
                 "reason": None}
 

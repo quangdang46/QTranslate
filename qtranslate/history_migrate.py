@@ -131,11 +131,22 @@ def translator_id_to_service(translator_id):
 # ---------------------------------------------------------------------
 
 def _load_history_entries(path):
-    """Raw ``History.json`` rows (lists, len >= 3), oldest first."""
+    """Raw ``History.json`` rows (lists, len >= 3), oldest first.
+
+    Missing file -> []. Corrupt file (unparseable / top-level not a
+    list) is quarantined aside uniquely and [] returned, so an import
+    merging into it cannot silently wipe the original bytes."""
     try:
         with open(path, encoding="utf-8") as fh:
             items = _json.load(fh)
-    except Exception:                       # noqa: BLE001 -- fresh install
+    except FileNotFoundError:
+        return []
+    except Exception:                       # noqa: BLE001
+        if path and _os.path.exists(path):
+            _history.quarantine_corrupt_file(path)
+        return []
+    if not isinstance(items, list):
+        _history.quarantine_corrupt_file(path)
         return []
     return [list(x) for x in items
             if isinstance(x, (list, tuple)) and len(x) >= 3]
@@ -188,19 +199,31 @@ def history_entry_from_snapshot(snapshot):
     pre-existing fav on a duplicate row instead.
     """
     try:
+        if not isinstance(snapshot, dict):
+            return None
         src = snapshot.get("inputText")
         res = snapshot.get("translatedText")
-        if src is None or res is None:
-            return None
+        # Container/bool texts are type confusion, not translations;
+        # plain scalars coerce. Skipping keeps one bad snapshot from
+        # aborting (or polluting) the whole import.
+        for text in (src, res):
+            if text is None or isinstance(text, bool) or isinstance(
+                    text, (dict, list, tuple, set)):
+                return None
         service = translator_id_to_service(snapshot.get("translatorId"))
         src_lang = snapshot.get("sourceLanguage") or ""
         tgt_lang = snapshot.get("targetLanguage") or ""
+        if not isinstance(src_lang, str):
+            src_lang = str(src_lang) if isinstance(
+                src_lang, (int, float)) else ""
+        if not isinstance(tgt_lang, str):
+            tgt_lang = str(tgt_lang) if isinstance(
+                tgt_lang, (int, float)) else ""
         if src_lang == "auto":
             src_lang = ""
         if tgt_lang == "auto":
             tgt_lang = ""
-        return [service, str(src), str(res), False,
-                str(src_lang), str(tgt_lang)]
+        return [service, str(src), str(res), False, src_lang, tgt_lang]
     except Exception:                       # noqa: BLE001
         return None
 
@@ -242,30 +265,46 @@ def import_history_snapshots(snapshots, path=None,
     path = path or _history.history_file_path()
     if not path:
         return 0
+    if snapshots is None or isinstance(snapshots, (str, bytes, dict)):
+        return 0
+    try:
+        snapshots = list(snapshots)
+    except TypeError:
+        return 0
+    limit = _history._sanitize_limit(limit, default=KOTLIN_HISTORY_LIMIT)
     existing = _load_history_entries(path)
     existing_keys = {_entry_key(e) for e in existing}
 
     stamped = []
-    for pos, snap in enumerate(snapshots or []):
+    for pos, snap in enumerate(snapshots):
         entry = history_entry_from_snapshot(snap)
         if entry is None:
             continue
         key = _entry_key(entry)
         if key in existing_keys:
             continue
+        raw_ts = snap.get("timestamp") if isinstance(snap, dict) else None
         try:
-            ts = int((snap or {}).get("timestamp"))
-        except (TypeError, ValueError):
+            ts = 0 if isinstance(raw_ts, bool) else int(float(raw_ts))
+        except (TypeError, ValueError, OverflowError):
             ts = 0
         stamped.append((ts, pos, entry))
         existing_keys.add(key)          # dedupe within the import too
 
     stamped.sort(key=lambda t: (t[0], t[1]))
-    merged = existing + [e for _, _, e in stamped]
-    merged = merged[-limit:] if limit else merged
+    new_entries = [e for _, _, e in stamped]
+    merged = existing + new_entries
+    merged = merged[-limit:] if limit else []
     if not _save_history_entries(path, merged):
         return 0
-    return len(stamped)
+    # Count only rows actually retained after the cap: when the cap
+    # trims, some "added" rows (or older existing ones) fall off, and
+    # reporting len(stamped) would overstate the import. New entries
+    # are the tail of ``merged`` in order, so the retained new count
+    # is how much of that tail survived.
+    dropped = len(existing) + len(new_entries) - len(merged)
+    dropped_new = max(0, dropped - len(existing))
+    return len(new_entries) - dropped_new
 
 
 def _save_history_entries(path, entries):
@@ -276,14 +315,14 @@ def _save_history_entries(path, entries):
     would make imports in tests/tools write the wrong file).
     """
     try:
-        directory = _os.path.dirname(_os.path.abspath(path))
-        if directory:
-            _os.makedirs(directory, exist_ok=True)
-        kept = [list(x)[:6] for x in list(entries or [])]
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            _json.dump(kept, fh, ensure_ascii=False)
-        _os.replace(tmp, path)
+        kept = [list(x)[:6] for x in list(entries or [])
+                if isinstance(x, (list, tuple))]
+        text = _json.dumps(kept, ensure_ascii=False)  # before touching disk
+        from qtranslate import atomic_io as _aio
+        with _aio.locked(path):
+            if _history._existing_is_corrupt(path):
+                _history.quarantine_corrupt_file(path)
+            _aio.atomic_write_text(path, text)
         return True
     except Exception:                       # noqa: BLE001 -- read-only disk
         return False

@@ -7,6 +7,8 @@ Item signature historyItem(a,b,c,d,e,f,g) =
 """
 import json as _json
 import os as _os
+import time as _time
+import uuid as _uuid
 
 # ------------------------------------------------------- persistence I/O
 # The History window's own save path. ``qtranslate.qt.app`` owns the
@@ -20,6 +22,120 @@ import os as _os
 # must not pull in the Qt app module at import time.
 HISTORY_LIMIT = 500
 HISTORY_FILE_NAME = "History.json"
+
+def quarantine_corrupt_file(path):
+    """Rename a corrupt store aside, uniquely; never overwrite a prior
+    quarantine. Returns the quarantine path or None. The original bytes
+    are preserved for manual recovery instead of being wiped by the
+    next save of an empty/default state."""
+    if not path:
+        return None
+    stamp = _time.strftime("%Y%m%dT%H%M%S")
+    for _ in range(100):
+        dest = "%s.corrupt-%s-%s" % (path, stamp, _uuid.uuid4().hex[:8])
+        if _os.path.exists(dest):
+            continue
+        try:
+            _os.replace(path, dest)
+            return dest
+        except OSError:
+            return None
+    return None
+
+
+def _coerce_text(v):
+    """Exporter-safe text: None -> "", scalars -> str, containers/bytes
+    decoded-or-repr'd gracefully instead of raising mid-export."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bytes):
+        return v.decode("utf-8", "replace")
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    try:
+        return str(v)
+    except Exception:                       # noqa: BLE001
+        return ""
+
+
+def _norm_items(items):
+    """Normalise exporter input to 5-tuples of text.
+
+    Rows may be tuples/lists of >=5 slots (extra slots ignored),
+    shorter rows are padded, non-sequence rows (None/int/dict/str)
+    are skipped rather than crashing the whole export. A bare string
+    is one bad row, not an iterable of characters."""
+    out = []
+    if items is None or isinstance(items, (str, bytes, dict)):
+        return out
+    try:
+        iterator = iter(items)
+    except TypeError:
+        return out
+    for row in iterator:
+        if isinstance(row, (str, bytes, dict)) or row is None:
+            continue
+        try:
+            vals = list(row)
+        except TypeError:
+            continue
+        vals = (vals + [""] * 5)[:5]
+        out.append(tuple(_coerce_text(v) for v in vals))
+    return out
+
+
+def _sanitize_limit(limit, default=HISTORY_LIMIT):
+    if limit is None or isinstance(limit, bool):
+        return default
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return default
+    return max(0, limit)
+
+
+def _existing_is_corrupt(path):
+    """True when ``path`` exists but is not a JSON list of history."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = _json.load(fh)
+    except FileNotFoundError:
+        return False
+    except Exception:                       # noqa: BLE001
+        return _os.path.exists(path)
+    return not isinstance(data, list)
+
+
+def load_history_items(path=None, limit=HISTORY_LIMIT):
+    """Load History.json rows (lists, oldest first), capped.
+
+    Missing file -> []. Corrupt file (unparseable or top-level not a
+    list) is quarantined aside with a unique timestamped name and []
+    is returned, so the next save cannot silently wipe the original
+    bytes. Partially bad rows are skipped, good rows kept."""
+    path = path or history_file_path()
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            items = _json.load(fh)
+    except FileNotFoundError:
+        return []
+    except Exception:                       # noqa: BLE001
+        if _os.path.exists(path):
+            quarantine_corrupt_file(path)
+        return []
+    if not isinstance(items, list):
+        quarantine_corrupt_file(path)
+        return []
+    rows = [list(x)[:6] for x in items
+            if isinstance(x, (list, tuple)) and len(x) >= 3]
+    limit = _sanitize_limit(limit)
+    return rows[-limit:] if limit else []
 
 
 def history_file_path():
@@ -60,13 +176,24 @@ def save_history_items(items, limit=HISTORY_LIMIT):
         directory = _os.path.dirname(path)
         if directory:
             _os.makedirs(directory, exist_ok=True)
-        kept = [list(x)[:6] for x in list(items or [])[-limit:]]
+        limit = _sanitize_limit(limit)
+        rows = []
+        if items is not None and not isinstance(items, (str, bytes, dict)):
+            for x in items:
+                if isinstance(x, (list, tuple)) and len(x) >= 1:
+                    rows.append(list(x)[:6])
+        kept = rows[-limit:] if limit else []
+        # Serialise BEFORE touching disk: an unserialisable row must
+        # leave the existing file untouched, not truncate it.
+        text = _json.dumps(kept, ensure_ascii=False)
         # Write-then-rename like config.save: a crash mid-write must not
-        # leave a truncated History.json behind.
+        # leave a truncated History.json behind. A corrupt existing
+        # file is quarantined first so this save cannot wipe it.
         from qtranslate import atomic_io as _aio
         with _aio.locked(path):
-            _aio.atomic_write_text(
-                path, _json.dumps(kept, ensure_ascii=False))
+            if _existing_is_corrupt(path):
+                quarantine_corrupt_file(path)
+            _aio.atomic_write_text(path, text)
         return True
     except Exception:                       # noqa: BLE001 -- read-only disk
         return False
@@ -118,8 +245,18 @@ CSV_EXTENSION = "csv"
 
 
 def _qcsv(v):
-    """Port of escapeValue(a)."""
-    return '"{}"'.format((v or "").replace('"', '""'))
+    """Port of escapeValue(a), plus spreadsheet formula-injection guard.
+
+    A cell whose first character (after any leading spaces/tabs a
+    spreadsheet would trim) is one of ``= + - @`` -- or that itself
+    starts with tab/CR, the classic smuggling prefixes -- is prefixed
+    with a single quote so Excel/Sheets render it as text, never as a
+    formula. Quoting alone does not stop formula execution."""
+    text = _coerce_text(v)
+    stripped = text.lstrip(" \t\r\n")
+    if text[:1] in ("\t", "\r") or stripped[:1] in ("=", "+", "-", "@"):
+        text = "'" + text
+    return '"{}"'.format(text.replace('"', '""'))
 
 
 def csv_header():
@@ -150,6 +287,7 @@ def csv_footer():
 
 
 def csv_export(items):
+    items = _norm_items(items)
     out = [csv_header()]
     total = len(items)
     for i, (s, src, sl, tr, tl) in enumerate(items):
@@ -173,11 +311,18 @@ HTML_STYLE = (
 
 
 def _qhtml(v):
-    """Port of quoteHtml(a)."""
-    if not v:
+    """Port of quoteHtml(a), extended to quotes. EVERY field that lands
+    in the HTML export goes through here -- service and language names
+    included, not just source/translation text (stored-XSS via a
+    crafted service name was the gap)."""
+    text = _coerce_text(v)
+    if not text:
         return "&nbsp;"
-    return v.replace("&", "&amp;").replace(">", "&gt;") \
-        .replace("<", "&lt;").replace("\r\n", "<br>").replace("\r", "<br>")
+    return (text.replace("&", "&amp;").replace(">", "&gt;")
+            .replace("<", "&lt;").replace('"', "&quot;")
+            .replace("'", "&#39;")
+            .replace("\r\n", "<br>").replace("\r", "<br>")
+            .replace("\n", "<br>"))
 
 
 def html_header():
@@ -191,8 +336,9 @@ def html_item_begin(src, service):
 
 
 def html_item(src, service, src_lang, tr, tr_lang, i, n):
-    return ("<tr><td class='th'>" + service + " (" + src_lang + " to "
-            + tr_lang + ")</td><td>" + _qhtml(tr) + "</td></tr>\r\n")
+    return ("<tr><td class='th'>" + _qhtml(service) + " ("
+            + _qhtml(src_lang) + " to " + _qhtml(tr_lang)
+            + ")</td><td>" + _qhtml(tr) + "</td></tr>\r\n")
 
 
 def html_item_end(src, service):
@@ -205,7 +351,7 @@ def html_footer():
 
 def html_export(items):
     out = [html_header()]
-    for s, src, sl, tr, tl in items:
+    for s, src, sl, tr, tl in _norm_items(items):
         out.append(html_item_begin(src, s))
         out.append(html_item(src, s, sl, tr, tl, 0, 0))
         out.append(html_item_end(src, s))
@@ -246,10 +392,14 @@ def json_item(src, service, src_lang, tr, tr_lang, i, n):
     exports are byte-identical to native, because with n==1 neither test
     fires.
     """
-    return ('{"service":' + _json.dumps(service, ensure_ascii=False)
-            + ',"srcLang":' + _json.dumps(src_lang, ensure_ascii=False)
-            + ',"trLang":' + _json.dumps(tr_lang, ensure_ascii=False)
-            + ',"tr":' + _json.dumps(tr, ensure_ascii=False) + "}")
+    return ('{"service":' + _json.dumps(_coerce_text(service),
+                                        ensure_ascii=False)
+            + ',"srcLang":' + _json.dumps(_coerce_text(src_lang),
+                                          ensure_ascii=False)
+            + ',"trLang":' + _json.dumps(_coerce_text(tr_lang),
+                                         ensure_ascii=False)
+            + ',"tr":' + _json.dumps(_coerce_text(tr),
+                                     ensure_ascii=False) + "}")
 
 
 def json_item_end(src, service, i=None, n=None):
@@ -270,6 +420,7 @@ def json_footer():
 
 
 def json_export(items):
+    items = _norm_items(items)
     out = [json_header()]
     total = len(items)
     for i, (s, src, sl, tr, tl) in enumerate(items):
@@ -309,12 +460,13 @@ def txt_header():
 
 
 def txt_item_begin(src, service):
-    return src + "\r\n\r\n"
+    return _coerce_text(src) + "\r\n\r\n"
 
 
 def txt_item(src, service, src_lang, tr, tr_lang, i, n):
-    return ("[" + service + " > " + src_lang + " to " + tr_lang + "]\r\n"
-            + tr + "\r\n\r\n")
+    return ("[" + _coerce_text(service) + " > " + _coerce_text(src_lang)
+            + " to " + _coerce_text(tr_lang) + "]\r\n"
+            + _coerce_text(tr) + "\r\n\r\n")
 
 
 def txt_item_end(src, service):
@@ -327,7 +479,7 @@ def txt_footer():
 
 def txt_export(items):
     out = [txt_header()]
-    for s, src, sl, tr, tl in items:
+    for s, src, sl, tr, tl in _norm_items(items):
         out.append(txt_item_begin(src, s))
         out.append(txt_item(src, s, sl, tr, tl, 0, 0))
         out.append(txt_item_end(src, s))
