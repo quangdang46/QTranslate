@@ -258,6 +258,10 @@ class DocumentTranslationDialog(QDialog):
 
         def call(text, sl, tl):
             res = engine.translate(service, text, tl, sl)
+            if not getattr(res, "ok", False):
+                raise RuntimeError(
+                    getattr(res, "text", "")
+                    or "translation failed for a document segment")
             return getattr(res, "text", "") or ""
         # .tmp SegmentTranslation.translateIndexed: when the resolved
         # translator is also a BatchTranslator its segments pack into

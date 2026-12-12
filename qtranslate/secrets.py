@@ -84,11 +84,8 @@ def _save(data, path=None):
     """Atomically write the secret map, owner-only where supported."""
     if path is None:
         path = DEFAULT_PATH
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh)
-    _chmod_private(tmp)
-    os.replace(tmp, path)
+    from qtranslate import atomic_io as _aio
+    _aio.atomic_write_text(path, json.dumps(data), mode=0o600)
     _chmod_private(path)
 
 
@@ -108,9 +105,12 @@ def set(key, value, path=None):
         raise ValueError("secret key must be a non-empty string")
     if not isinstance(value, str):
         raise TypeError("secret value must be a string")
-    data = _load(path)
-    data[key] = value
-    _save(data, path)
+    from qtranslate import atomic_io as _aio
+    real = DEFAULT_PATH if path is None else path
+    with _aio.locked(real):
+        data = _load(real)
+        data[key] = value
+        _save(data, real)
     return value
 
 
@@ -118,10 +118,13 @@ def delete(key, path=None):
     """Remove one secret; no-op when absent."""
     if not isinstance(key, str) or not key:
         raise ValueError("secret key must be a non-empty string")
-    data = _load(path)
-    if key in data:
-        del data[key]
-        _save(data, path)
+    from qtranslate import atomic_io as _aio
+    real = DEFAULT_PATH if path is None else path
+    with _aio.locked(real):
+        data = _load(real)
+        if key in data:
+            del data[key]
+            _save(data, real)
 
 
 def migrate_options(cfg, path=None):

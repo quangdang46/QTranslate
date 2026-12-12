@@ -94,6 +94,23 @@ def _progress(cb, done, total, current=""):
             pass
 
 
+def _checked(result, source):
+    """A segment result must be a non-empty string.
+
+    An empty/None/non-string answer for a non-empty source is a
+    provider failure, never a blank "translation" written into the
+    document (the dialog used to write error strings and report
+    Completed). Raising aborts the run before any output is written,
+    so the final status is honestly Failed.
+    """
+    if source and str(source).strip():
+        if not isinstance(result, str) or not result.strip():
+            raise DocumentTranslationError(
+                "Translation failed for a document segment "
+                "(empty result); no output file was written.")
+    return result if isinstance(result, str) else ""
+
+
 class _SegmentRunner:
     """SegmentTranslation.translateIndexed port.
 
@@ -115,7 +132,8 @@ class _SegmentRunner:
                              or 50000)
 
     def _one(self, text):
-        return _translate_segment(text, self.fn, self.sl, self.tl)
+        return _checked(_translate_segment(text, self.fn, self.sl,
+                                           self.tl), text)
 
     def _pack(self, pack):
         """translateBatch: one packed request under the same 30s
@@ -129,7 +147,7 @@ class _SegmentRunner:
                 % (getattr(self.fn, "__name__", "translator"),
                    len(res) if isinstance(res, (list, tuple)) else "?",
                    len(texts)))
-        return list(res)
+        return [_checked(r, t) for r, t in zip(res, texts)]
 
     def _run_batch(self, texts):
         out, pack, chars = [], [], 0

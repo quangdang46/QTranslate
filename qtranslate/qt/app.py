@@ -160,15 +160,15 @@ def _save_history(items):
         path = _history_path()
         # Write-then-rename like config.save/history.save_history_items:
         # a crash mid-write must not leave a truncated History.json.
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            # [:6] keeps the history window's favourite flag (slot 3)
-            # and the language pair (slots 4/5) -- [:4] dropped the
+        from qtranslate import atomic_io as _aio
+        # [:6] keeps the history window's favourite flag (slot 3)
+        # and the language pair (slots 4/5) -- [:4] dropped the
             # pair on every push, so exports after a restart had empty
             # language slots. Legacy 3-/4-slot entries still round-trip.
-            json.dump([list(x)[:6] for x in list(items)[-HISTORY_LIMIT:]],
-                      fh, ensure_ascii=False)
-        os.replace(tmp, path)
+        with _aio.locked(path):
+            _aio.atomic_write_text(path, json.dumps(
+                [list(x)[:6] for x in list(items)[-HISTORY_LIMIT:]],
+                ensure_ascii=False))
     except Exception:                       # noqa: BLE001 -- read-only disk
         pass
 
@@ -1413,6 +1413,13 @@ class QtApp:
         except Exception:
             pass
 
+    def _persist_language_inner(self):
+        # Whole load-modify-save under the config lock: concurrent
+        # persist helpers must not lose each other's keys (#35).
+        from qtranslate import atomic_io as _aio, config as _cm
+        with _aio.locked(_cm.DEFAULT_PATH):
+            return self._persist_language_inner()
+
     def _persist_language(self):
         try:
             config, _engine, _registry = self._core()
@@ -2168,6 +2175,13 @@ class QtApp:
         except Exception:
             return 0
 
+    def _persist_mouse_mode_inner(self):
+        # Whole load-modify-save under the config lock: concurrent
+        # persist helpers must not lose each other's keys (#35).
+        from qtranslate import atomic_io as _aio, config as _cm
+        with _aio.locked(_cm.DEFAULT_PATH):
+            return self._persist_mouse_mode_inner()
+
     def _persist_mouse_mode(self):
         """Write the mode to the config, the way native's tray does.
 
@@ -2570,6 +2584,13 @@ class QtApp:
     # pane, so the three fields map one-to-one onto src/out/back.
     _CONTENTS_LIMIT = 5000
 
+    def _persist_window_state_inner(self):
+        # Whole load-modify-save under the config lock: concurrent
+        # persist helpers must not lose each other's keys (#35).
+        from qtranslate import atomic_io as _aio, config as _cm
+        with _aio.locked(_cm.DEFAULT_PATH):
+            return self._persist_window_state_inner()
+
     def _persist_window_state(self):
         """Record whether the main window was visible at quit -- the
         "Restore previous state" startup action (menu 1 item 88) reads
@@ -2595,6 +2616,13 @@ class QtApp:
                         .get("SaveContentsOnExit", True))
         except Exception:
             return True
+
+    def _persist_contents_inner(self):
+        # Whole load-modify-save under the config lock: concurrent
+        # persist helpers must not lose each other's keys (#35).
+        from qtranslate import atomic_io as _aio, config as _cm
+        with _aio.locked(_cm.DEFAULT_PATH):
+            return self._persist_contents_inner()
 
     def _persist_contents(self):
         win = getattr(self, "win", None)
@@ -3598,6 +3626,7 @@ class QtApp:
                 # replace path cleans captured text the same way the
                 # quick popup does before it is translated.
                 text = self._prepared_capture(text)
+                _fg = _ex.foreground_identity()
                 _dbg("replace: copied len=%d" % len(text))
                 if not text:
                     return
@@ -3608,11 +3637,11 @@ class QtApp:
             except Exception as exc:           # noqa: BLE001
                 _dbg("replace: work error %r" % (exc,))
                 return
-            self._on_ui(lambda: self._show_replace(text, res))
+            self._on_ui(lambda: self._show_replace(text, res, _fg))
 
         self._spawn_translation("replace", work)
 
-    def _show_replace(self, text, res):
+    def _show_replace(self, text, res, fg=None):
         """Apply a finished Alt+W translation (UI thread)."""
         # NEVER type an engine failure into the user's document: on a
         # dead provider res.text is the "No data returned…" placeholder,
@@ -3621,10 +3650,10 @@ class QtApp:
         if not getattr(res, "ok", False):
             _dbg("replace: skipped -- translation failed")
             return
-        if self._replace_with_text(text, res.text or ""):
+        if self._replace_with_text(text, res.text or "", fg):
             self.push_hist(self.service, text[:2000], res.text[:4000])
 
-    def _replace_with_text(self, text, payload):
+    def _replace_with_text(self, text, payload, fg=None):
         """Type ``payload`` over the selection (UI thread).
 
         Shared by the translate-replace hotkey and the AI
@@ -3633,12 +3662,35 @@ class QtApp:
         a selection is data loss, not a replacement. Returns True when
         the text was sent to the synthesizer."""
         payload = (payload or "").strip()
-        if not payload or payload.startswith("[") \
-                or payload.startswith("No data returned"):
+        # A translation may legitimately start with "[" (citations,
+        # stage directions) -- only the known failure placeholder is
+        # refused; res.ok is already checked by callers.
+        if not payload or payload.startswith("No data returned"):
             _dbg("replace: skipped -- empty/placeholder result")
             return False
         # The retype goes through sendkeys: True delivered, False when
         # there is no synthesizer -- never a raise.
+        # Revalidate focus: translation was async; if the foreground
+        # app changed since capture, typing would land in the wrong
+        # document. Unknown identity on either side fails open (the
+        # lookup is unavailable on some platforms), a known mismatch
+        # refuses.
+        if fg and (fg[0] or fg[1]):
+            try:
+                from qtranslate import exclusions as _ex
+                now = _ex.foreground_identity()
+            except Exception:
+                now = ("", "")
+            if (now[0] or now[1]) and tuple(now) != tuple(fg):
+                _dbg("replace: skipped -- foreground changed %r -> %r"
+                     % (fg, now))
+                try:
+                    self._show_notice(
+                        "Selection not replaced: the active app changed "
+                        "while translating.")
+                except Exception:
+                    pass
+                return False
         from qtranslate import sendkeys as _SK
         _dbg("replace: typing back len=%d" % len(payload))
         # Native retypes the translation over the selection (SendInput
@@ -3708,6 +3760,11 @@ class QtApp:
             text = self._capture_hotkey_selection()
             if not text:
                 return
+            try:
+                from qtranslate import exclusions as _ex
+                _fg = _ex.foreground_identity()
+            except Exception:
+                _fg = ("", "")
             try:
                 config, _engine, _registry = self._core()
                 general = (config.load() or {}).get("General", {}) or {}
