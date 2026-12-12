@@ -26,6 +26,35 @@ if sys.version_info < (3, 10):
 # used to fail importing `qtranslate.qt.app`.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# Crash capture before importing PySide6 or the app, so an import
+# failure is recorded too (include_qt=False: Qt is not imported yet;
+# app.main() re-installs idempotently with the Qt message handler).
+# Installing the hook does NOT consume/delete a previous crash
+# report -- that happens in app.main(), after the single-instance
+# check below has passed.
+try:
+    from qtranslate import crash as _crash
+    _crash.install_crash_hook(include_qt=False)
+except Exception:
+    pass
+
+# Single-instance before dependency imports / extension loading /
+# crash-report deletion: a second launch activates the running copy
+# and exits without side effects. app.main() checks again (the
+# guard recognises its own first check). Skipped for --selftest,
+# which must run even while the app is up, and on import.
+if __name__ == "__main__" and "--selftest" not in sys.argv[1:]:
+    try:
+        from qtranslate import single_instance as _single
+        if _single.ensure_single(sys.argv[1:]):
+            print("another QTranslate instance is already running "
+                  "(activated it)")
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+
 missing = []
 _linux_lib_hint = ""
 try:

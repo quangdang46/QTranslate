@@ -14,13 +14,22 @@
 
 Headless except for the MainWindow build (offscreen Qt).
 """
+import faulthandler
 import os
 import sys
 import tempfile
 
+# Native crash must leave a traceback + the last flushed check, not
+# a bare rc=-11 (mac CI): ck() flushes, faulthandler dumps stacks.
+faulthandler.enable()
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Force (not setdefault): a CI preset of cocoa/windows would build
+# real native windows/tray for MainWindow+QtApp and segfault before
+# the verdict (mac rc=-11); this suite only needs offscreen Qt and
+# never installs a native hotkey backend.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 FAIL = []
 n = [0]
@@ -29,10 +38,10 @@ n = [0]
 def ck(name, cond, detail=""):
     n[0] += 1
     if cond:
-        print("  ok", name)
+        print("  ok", name, flush=True)
     else:
         FAIL.append(name)
-        print("  FAIL", name, detail)
+        print("  FAIL", name, detail, flush=True)
 
 
 from qtranslate import config as C  # noqa: E402
@@ -263,13 +272,54 @@ ck("page shows the LEGACY defaults for the new rows",
    str({k: page._hk_labels[k].text() for k in
         ("HotKeyShowImages", "HotKeyTranslate",
          "HotKeyReplaceWithRewrite")}))
-page.close()
-win.close()
-
+# Verdict BEFORE any teardown. On macOS CI the crash (rc=-11) came
+# after the last check but before the verdict print: it was inside
+# the teardown itself (close/deleteLater/processEvents delivering
+# queued _on_ui callbacks from the still-running hotkey capture
+# threads into dying widgets), so the os._exit below it never ran.
+# Every check is done here; nothing after this point can change the
+# result, so print + flush first.
 C.DEFAULT_PATH = _saved
+_code = 1 if FAIL else 0
 if FAIL:
-    print("FAIL %d/%d" % (len(FAIL), n[0]))
+    print("FAIL %d/%d" % (len(FAIL), n[0]), flush=True)
     for f in FAIL:
-        print("  -", f)
-    raise SystemExit(1)
-print("regress_hotkey_scope_split: all checks ok (%d assertions)" % n[0])
+        print("  -", f, flush=True)
+else:
+    print("regress_hotkey_scope_split: all checks ok (%d assertions)"
+          % n[0], flush=True)
+sys.stdout.flush()
+sys.stderr.flush()
+if sys.platform in ("darwin", "win32"):
+    # All checks ran and the verdict is flushed; skip Qt teardown
+    # and interpreter finalization entirely (rc=-11 mac / access
+    # violation win). Unlike regress_app_reliability_e2e, this
+    # suite leaves hotkey capture threads in flight, so draining
+    # the event loop during teardown is itself the crash site.
+    os._exit(_code)
+# Linux: proper Qt teardown (mirrors regress_app_reliability_e2e):
+# let in-flight workers land, stop timers, close + deleteLater +
+# DeferredDelete delivery, then quit and drain once more.
+try:
+    from PySide6.QtCore import QEvent, QTimer
+    app.wait_for_translation(timeout=2.0)
+    _timer = getattr(app, "_spell_timer", None)
+    if _timer is not None:
+        _timer.stop()
+    for _t in _qapp.findChildren(QTimer):
+        _t.stop()
+    page.close()
+    page.deleteLater()
+    win.close()
+    win.deleteLater()
+    for _w in list(_qapp.topLevelWidgets()):
+        _w.close()
+        _w.deleteLater()
+    _qapp.processEvents()
+    _qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    _qapp.quit()
+    _qapp.processEvents()
+    _qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+except Exception:  # noqa: BLE001
+    pass
+raise SystemExit(_code)

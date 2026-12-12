@@ -41,7 +41,8 @@ class UpdatesPage(OptionsBase):
     def build(self):
         upd = cfg_section("Update")
         check(self, 161, 44, "Automatically check for updates",
-              bool(upd.get("CheckForUpdates", True))
+              bool(upd.get("CheckForUpdates",
+                           update_check.AUTO_CHECK_DEFAULT))
               ).toggled.connect(
             lambda v: cfg_set("Update", "CheckForUpdates", bool(v)))
         panel(self, 153, 63, 481, 230)

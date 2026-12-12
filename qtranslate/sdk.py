@@ -49,12 +49,13 @@ def dict_lookup(word, src="en", target="vi", service="google"):
     """Look up one word through the dictionaries.
 
     The built-in table is ``DICTS``; an extension adds to
-    ``DICT_EXT`` (``api.register_dictionary``). An extension entry wins
-    over a built-in with the same name, which is the same last-wins rule
-    the provider table uses.
+    ``DICT_EXT`` (``api.register_dictionary``). A built-in wins over
+    an extension entry with the same name: core names cannot be
+    shadowed (registration refuses them, and this order keeps that
+    true even if the table was polluted some other way).
     """
     from qtranslate import registry as _RG
-    fn = getattr(_RG, "DICT_EXT", {}).get(service) or _RG.DICTS.get(service)
+    fn = _RG.DICTS.get(service) or getattr(_RG, "DICT_EXT", {}).get(service)
     if fn is None:
         raise KeyError("unknown dictionary: %r" % (service,))
     return fn(word, src, target)

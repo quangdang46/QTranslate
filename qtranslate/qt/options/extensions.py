@@ -13,7 +13,10 @@ switch. Unchecking writes ``Extensions.Disabled`` in Options.json
 ``ExtensionManager.disable``/``enable``: the extension's providers,
 themes, dispatch tables, listeners and UI contributions leave the
 running process immediately, and the same choice still holds on the
-next start because the loader skips the folder then too.
+next start because the loader skips the folder then too. Each row
+also has a Remove button (confirmed uninstall: unregister live and
+delete the folder; settings/data are kept) and the page can install
+a folder live.
 
 The helpers below are MODULE-LEVEL functions, not methods of the page
 class: the shell runs each page's ``build`` with the SHELL instance as
@@ -82,6 +85,50 @@ def _install(page):
             "Installed but disabled: %s"
             % (outcome.get("reason") or "unknown reason"))
     page._show_page("extensions", first=True)
+
+
+def _do_uninstall(page, ext_id):
+    """Unregister + delete one extension, then refresh the page.
+
+    Split from ``_uninstall`` (the confirmation) so a test can drive
+    the action without a modal. Returns True on success.
+    """
+    from PySide6.QtWidgets import QMessageBox
+    manager = getattr(page.app, "ext_manager", None)
+    if manager is None or not hasattr(manager, "uninstall"):
+        QMessageBox.warning(page, "QTranslate",
+                            "Extension manager is not available.")
+        return False
+    try:
+        removed = manager.uninstall(ext_id)
+    except Exception as exc:                # noqa: BLE001
+        QMessageBox.warning(
+            page, "QTranslate",
+            "Could not uninstall the extension: %s" % exc)
+        return False
+    if not removed:
+        QMessageBox.warning(page, "QTranslate",
+                            "Extension is not installed.")
+        return False
+    page._show_page("extensions", first=True)
+    return True
+
+
+def _uninstall(page, ext_id, label):
+    """The per-row 'Remove' button: confirm, then uninstall.
+
+    Deleting the folder is destructive and there is no undo, so the
+    confirmation names the extension; settings/data are kept by the
+    manager, which the dialog says so a reinstall is not a surprise.
+    """
+    from PySide6.QtWidgets import QMessageBox
+    answer = QMessageBox.question(
+        page, "QTranslate",
+        "Uninstall '%s'? Its folder will be deleted. "
+        "Its settings and data are kept." % (label or ext_id))
+    if answer != QMessageBox.Yes:
+        return
+    _do_uninstall(page, ext_id)
 
 
 def _disabled():
@@ -250,7 +297,16 @@ class ExtensionsPage(OptionsBase):
                     _toggle(p, rid, bool(st)))
             q = QLabel(row["status"])
             q.setStyleSheet("QLabel{color:%s;}" % (DIM if on else TEXT))
-            put(lst, q, 450, y, 100, 14)
+            put(lst, q, 430, y, 58, 14)
+            # Remove = uninstall (unregister live + delete the
+            # folder, confirmed). Only for a folder with a valid id:
+            # a broken manifest has nothing the manager can address.
+            if row["known"]:
+                b = button(lst, 492, y - 1, 58, "Remove")
+                b.clicked.connect(
+                    lambda _c=False, rid=row["id"],
+                    lbl=row["label"], p=self:
+                    _uninstall(p, rid, lbl))
             # An extension that declared a settings_schema gets a
             # Settings button: the schema's fields render in a small
             # dialog and Save writes them through the manager's

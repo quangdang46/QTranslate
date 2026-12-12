@@ -5,8 +5,11 @@ id = low byte, modifiers = (word >> 8) & 0xF, vk = low byte.
 Observed: HotKeyReplaceSelection=343 (0x157: vk=0x57 'W', mod=1),
 HotKeyPopupWindow=593 (0x251: vk=0x51 'Q', mod=2).
 """
+import copy
 import json
 import os
+import time
+import uuid
 
 from qtranslate.platforms import app_data_dir
 
@@ -260,11 +263,11 @@ def hotkey_preset_kind(hotkeys: dict, names=None) -> str:
     hand-edited set included. ``names`` lets callers identify from the
     native 17 alone, e.g. when backfilling keys added after the file
     was written."""
-    hk = hotkeys or {}
+    hk = hotkeys if isinstance(hotkeys, dict) else {}
     names = list(names) if names is not None else list(ALL_HOTKEY_NAMES)
     for kind in ("LEGACY", "MODERN"):
         want = hotkey_preset_values(kind)
-        if all(int(hk.get(name, 0) or 0) == want[name]
+        if all(coerce_hotkey_code(hk.get(name, 0)) == want[name]
                for name in names):
             return kind
     return "CUSTOM"
@@ -274,7 +277,7 @@ def apply_hotkey_preset(hotkeys: dict, kind: str) -> dict:
     """A HotKeys section with the preset's bindings written over it
     (.tmp HotkeyDraftOperations.replacePreset). CUSTOM clears every
     binding. EnableHotKeys and any non-binding keys are preserved."""
-    out = dict(hotkeys or {})
+    out = dict(hotkeys) if isinstance(hotkeys, dict) else {}
     out.update(hotkey_preset_values(kind))
     return out
 
@@ -289,7 +292,7 @@ def backfill_hotkeys(hotkeys: dict) -> dict:
     native 17 keys already identify as (LEGACY/MODERN); a hand-edited
     (CUSTOM) set gets 0/unbound for the new keys instead of a preset
     the user never chose. Mutates and returns the dict."""
-    hk = hotkeys or {}
+    hk = hotkeys if isinstance(hotkeys, dict) else {}
     missing = [n for n in ALL_HOTKEY_NAMES if n not in hk]
     if not missing:
         return hk
@@ -322,6 +325,7 @@ def hotkey_qt_sequence(code: int) -> str:
     dword, so the Hotkeys page can rebind them; this is the dword ->
     Qt-string form of :func:`hotkey_combo`. Returns "" for an unbound
     dword or a VK Qt cannot name."""
+    code = coerce_hotkey_code(code)
     if not code or not (code & 0xFFF):
         return ""
     mods = (code >> 8) & 0xF
@@ -388,6 +392,7 @@ def decode_hotkey(code: int) -> dict:
     Native (decompiled 2026-10-15): skips registration when ``word == 0``
     **or** ``(word & 0xFFF) == 0``; the enabled flag mirrors that branch.
     """
+    code = coerce_hotkey_code(code)
     if not code or not (code & 0xFFF):
         return {"id": 0, "modifiers": 0, "vk": 0, "enabled": False}
     vk = code & 0xFF
@@ -422,6 +427,7 @@ def hotkey_combo(code: int) -> str:
     and a hotkey that the two disagree about is a hotkey that fires in
     one app and not the other.
     """
+    code = coerce_hotkey_code(code)
     if not code:
         return ""
     vk = code & 0xFF
@@ -466,6 +472,7 @@ def format_hotkey(code: int) -> str:
     vk name via GetKeyNameText-style lookup FUN_00403D3C(vk).
     Special-cased nav keys here (same visible output).
     """
+    code = coerce_hotkey_code(code)
     if not code or not (code & 0xFFF):
         return ""
     parts = []
@@ -492,6 +499,93 @@ def format_hotkey(code: int) -> str:
                 name = f"VK_{vk:02X}"
         parts.append(name)
     return " + ".join(parts)
+
+
+
+# ------------------------------------------------------- type-confusion
+# Options.json is user-editable and synced/copied between machines; a
+# hand edit or a torn sync can leave a section as a string, a binding
+# as "Ctrl+Q", a flag as "false". None of that may crash load() or
+# poison every other setting: each value is coerced or reset in
+# isolation (per-binding, per-key, per-section).
+
+_HOTKEY_MOD_WORDS = {"alt": 1, "ctrl": 2, "control": 2, "shift": 4,
+                     "win": 8, "windows": 8, "meta": 8, "super": 8}
+_HOTKEY_KEY_WORDS = {name.lower(): vk for vk, name in _VK_NAMES.items()}
+_HOTKEY_KEY_WORDS.update({
+    "return": 0x0D, "escape": 0x1B, "del": 0x2E, "pgdown": 0x22,
+    "pageup": 0x21, "pagedown": 0x22, "printscreen": 0x2C,
+    "numlock": 0x90, "comma": 0xBC, "period": 0xBE, "minus": 0xBD,
+    "plus": 0xBB, "slash": 0xBF, "semicolon": 0xBA,
+})
+
+
+def _parse_hotkey_string(text):
+    """ "Ctrl+Shift+Q" / "Double Ctrl" -> packed dword, or None."""
+    if str(text).strip().lower() in ("double ctrl", "double control"):
+        return 0x8000
+    parts = [t.strip() for t in str(text).split("+")]
+    parts = [t for t in parts if t]
+    if not parts:
+        return None
+    dword = 0
+    key = None
+    for part in parts:
+        low = part.lower()
+        if low == "double":
+            dword |= 0x8000
+        elif low in _HOTKEY_MOD_WORDS:
+            dword |= _HOTKEY_MOD_WORDS[low] << 8
+        elif key is None:
+            key = part
+        else:
+            return None
+    if key is None:
+        # A bare modifier chord ("Ctrl", "Double Ctrl") is the
+        # main-window gesture shape; keep mods/double, vk 0.
+        return dword or None
+    low = key.lower()
+    if len(key) == 1 and key.isalnum():
+        vk = ord(key.upper())
+    elif low in _HOTKEY_KEY_WORDS:
+        vk = _HOTKEY_KEY_WORDS[low]
+    elif low.startswith("f") and low[1:].isdigit() \
+            and 1 <= int(low[1:]) <= 24:
+        vk = 0x6F + int(low[1:])
+    else:
+        return None
+    return dword | vk
+
+
+def coerce_hotkey_code(value):
+    """Any stored HotKey* value -> a sane packed dword (0 = unbound).
+
+    Ints pass (masked to the 16-bit native word, negatives unbound);
+    numeric strings and "Ctrl+Q" strings parse; integral floats
+    convert; dicts carrying an explicit dword/code/value are read;
+    everything else (bool, list, dict-without-code, None, garbage
+    string) is unbound -- one bad binding never kills the rest."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return value & 0xFFFF if value > 0 else 0
+    if isinstance(value, float):
+        return coerce_hotkey_code(int(value)) if value.is_integer() else 0
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        try:
+            return coerce_hotkey_code(int(text, 0))
+        except ValueError:
+            parsed = _parse_hotkey_string(text)
+            return parsed if parsed is not None else 0
+    if isinstance(value, dict):
+        for key in ("dword", "code", "value", "hotkey"):
+            if key in value:
+                return coerce_hotkey_code(value[key])
+        return 0
+    return 0
 
 
 def default_config() -> dict:
@@ -630,6 +724,167 @@ def default_config() -> dict:
     }
 
 
+
+def _quarantine_corrupt(path):
+    """Rename a corrupt Options.json aside, uniquely (never overwrite
+    an earlier quarantine -- the old fixed ``.corrupt`` suffix did)."""
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    for _ in range(100):
+        dest = "%s.corrupt-%s-%s" % (path, stamp, uuid.uuid4().hex[:8])
+        if os.path.exists(dest):
+            continue
+        try:
+            os.replace(path, dest)
+            return dest
+        except OSError:
+            return None
+    return None
+
+
+def _coerce_like(value, default):
+    """Coerce ``value`` to ``default``'s type, or return the default.
+
+    Bool/int are kept distinct (``True`` is not a Transparency, ``1``
+    is not quite EnableHistory but converts); numeric strings convert
+    for int keys; "true"/"false" strings convert for bool keys --
+    a truthy "false" string silently inverting a flag is exactly the
+    type-confusion failure this guards."""
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("true", "yes", "on", "1"):
+                return True
+            if low in ("false", "no", "off", "0", ""):
+                return False
+        return default
+    if isinstance(default, int):
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, str):
+            try:
+                return int(value.strip(), 0)
+            except ValueError:
+                return default
+        return default
+    if isinstance(default, str):
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+        return default
+    if isinstance(default, dict):
+        return value if isinstance(value, dict) else copy.deepcopy(default)
+    if isinstance(default, list):
+        return value if isinstance(value, list) else copy.deepcopy(default)
+    return value
+
+
+_INT_LIST_SECTIONS = ("ServicesOrder", "DictionariesOrder",
+                      "DisabledServices", "DisabledDictionaries",
+                      "DisabledLanguages")
+
+
+def _sanitize_int_list(value, default):
+    if not isinstance(value, list):
+        return list(default)
+    out = []
+    for item in value:
+        coerced = _coerce_like(item, 0)
+        # _coerce_like falls back to 0 for garbage; distinguish a real
+        # stored 0 from garbage by checking the raw item's shape.
+        if isinstance(item, bool) or not isinstance(
+                item, (int, float, str)):
+            continue
+        if isinstance(item, str):
+            try:
+                int(item.strip(), 0)
+            except ValueError:
+                continue
+        if isinstance(item, float) and not item.is_integer():
+            continue
+        out.append(coerced)
+    return out
+
+
+def sanitize_config(cfg) -> dict:
+    """A config dict with type confusion repaired in isolation.
+
+    Top-level non-dict -> fresh defaults. A known section present as
+    a non-dict/non-list -> that section's default, other sections
+    untouched. Known keys with the wrong scalar type -> coerced or
+    defaulted per key. Every HotKey* binding is coerced independently
+    (one bad binding unbinds itself, never the rest). Unknown
+    sections/keys are preserved verbatim for forward compatibility,
+    and missing sections stay missing (partial legacy files)."""
+    if not isinstance(cfg, dict):
+        return default_config()
+    defaults = default_config()
+    for section, default in defaults.items():
+        if section not in cfg:
+            continue
+        value = cfg[section]
+        if isinstance(default, dict):
+            if not isinstance(value, dict):
+                cfg[section] = copy.deepcopy(default)
+                continue
+            for key, key_default in default.items():
+                if key in value:
+                    if section == "HotKeys" and key.startswith("HotKey"):
+                        continue  # per-binding coercion below (bad -> 0,
+                        # never silently resurrect the default binding)
+                    value[key] = _coerce_like(value[key], key_default)
+        elif isinstance(default, list):
+            if section in ("DisabledServices", "DisabledDictionaries"):
+                # Entries may be native integer ids OR provider/dict
+                # name strings (registry gate accepts both); keep both,
+                # drop other garbage.
+                if not isinstance(value, list):
+                    cfg[section] = list(default)
+                else:
+                    cfg[section] = [
+                        item for item in value
+                        if (isinstance(item, int)
+                            and not isinstance(item, bool))
+                        or (isinstance(item, str) and item.strip())]
+            elif section in _INT_LIST_SECTIONS:
+                cfg[section] = _sanitize_int_list(value, default)
+            elif section == "LanguagePairs":
+                if not isinstance(value, list):
+                    cfg[section] = copy.deepcopy(default)
+                else:
+                    pairs = []
+                    for pair in value:
+                        if isinstance(pair, (list, tuple)) \
+                                and len(pair) >= 2:
+                            a = _coerce_like(pair[0], -1)
+                            b = _coerce_like(pair[1], -1)
+                            if a >= 0 and b >= 0 and not isinstance(
+                                    pair[0], bool) and not isinstance(
+                                    pair[1], bool):
+                                pairs.append([a, b])
+                    cfg[section] = pairs
+            elif not isinstance(value, list):
+                cfg[section] = copy.deepcopy(default)
+    # HotKeys: per-binding isolation, including unknown HotKey* names.
+    hotkeys = cfg.get("HotKeys")
+    if isinstance(hotkeys, dict):
+        if "EnableHotKeys" in hotkeys:
+            hotkeys["EnableHotKeys"] = _coerce_like(
+                hotkeys["EnableHotKeys"], True)
+        for name in list(hotkeys):
+            if name.startswith("HotKey") and name != "EnableHotKeys":
+                hotkeys[name] = coerce_hotkey_code(hotkeys[name])
+    return cfg
+
+
 def load(path: str | None = None) -> dict:
     from qtranslate import atomic_io as _aio
     _p = DEFAULT_PATH if path is None else path
@@ -682,13 +937,18 @@ def _load_locked(path: str | None = None) -> dict:
         return default_config()
     except (OSError, ValueError):
         # A corrupt file must not take the app down, and must not be
-        # silently overwritten either: it is moved aside first, so the
-        # user's old settings are still there to look at.
-        try:
-            os.replace(path, path + ".corrupt")
-        except Exception:
-            pass
+        # silently overwritten either: it is moved aside first (unique
+        # timestamped name -- never over an earlier quarantine), so
+        # the user's old settings are still there to look at.
+        _quarantine_corrupt(path)
         return default_config()
+    if not isinstance(cfg, dict):
+        # Valid JSON, wrong shape (a list/string/number): same
+        # treatment as corrupt -- quarantine, defaults, no crash in
+        # every caller that does cfg.get(...).
+        _quarantine_corrupt(path)
+        return default_config()
+    cfg = sanitize_config(cfg)
     # One-time secrets migration, default path only (explicit paths --
     # tests, tools -- never touch the real secrets store): a legacy
     # Options.json may still carry Proxy.Password in plaintext; move it
@@ -721,13 +981,20 @@ def save(cfg: dict, path: str | None = None) -> None:
     `load`, the path is resolved at call time. Serialized + atomic via
     atomic_io: concurrent saves cannot interleave into one tmp file.
     """
+    if not isinstance(cfg, dict):
+        # Refuse to overwrite a good Options.json with a non-config;
+        # the file on disk stays exactly as it was.
+        raise TypeError("config to save must be a dict")
     from qtranslate import atomic_io as _aio
     if path is None:
         path = DEFAULT_PATH
     ensure_dir(path)
+    # Sanitise a COPY (caller dict unmutated) so the file on disk is
+    # always a sane shape even if a caller built a confused dict.
+    clean = sanitize_config(copy.deepcopy(cfg))
     with _aio.locked(path):
         _aio.atomic_write_text(
-            path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+            path, json.dumps(clean, ensure_ascii=False, indent=2) + "\n")
 
 
 def update(mutator, path: str | None = None) -> dict:
@@ -743,7 +1010,10 @@ def update(mutator, path: str | None = None) -> dict:
         path = DEFAULT_PATH
     with _aio.locked(path):
         cfg = _load_locked(explicit) or {}
+        if not isinstance(cfg, dict):
+            cfg = default_config()
         mutator(cfg)
+        cfg = sanitize_config(cfg)
         save(cfg, path)
         return cfg
 
@@ -754,7 +1024,11 @@ def services_order(cfg: dict | None = None) -> list:
             cfg = load()
         except OSError:
             return list(DEFAULT_SERVICES_ORDER)
-    return cfg.get("ServicesOrder", list(DEFAULT_SERVICES_ORDER))
+    if not isinstance(cfg, dict):
+        return list(DEFAULT_SERVICES_ORDER)
+    return _sanitize_int_list(cfg.get("ServicesOrder"),
+                              DEFAULT_SERVICES_ORDER) \
+        if "ServicesOrder" in cfg else list(DEFAULT_SERVICES_ORDER)
 
 
 # ------------------------------------------------------- read helpers
@@ -773,7 +1047,9 @@ def general_setting(key: str, default=None):
     """
     merged = dict(default_config().get("General", {}))
     try:
-        merged.update((load() or {}).get("General", {}) or {})
+        section = (load() or {}).get("General", {})
+        if isinstance(section, dict):
+            merged.update(section)
     except Exception:
         pass
     return merged.get(key, default)
@@ -790,7 +1066,9 @@ def auto_detection() -> dict:
     """
     merged = dict(default_config().get("AutoDetection", {}))
     try:
-        merged.update((load() or {}).get("AutoDetection", {}) or {})
+        section = (load() or {}).get("AutoDetection", {})
+        if isinstance(section, dict):
+            merged.update(section)
     except Exception:
         pass
     return merged
@@ -844,9 +1122,15 @@ def seed_service_options() -> None:
         from qtranslate import common as _cm
         cfg = load()
         adv = cfg.get("Advanced", {})
+        if not isinstance(adv, dict):
+            adv = {}
         if adv.get("PreferredDomain"):
             _cm.add_option("PreferredDomain", adv["PreferredDomain"])
-        loc = cfg.get("General", {}).get("LocaleFoderName", "")
+        general = cfg.get("General", {})
+        loc = (general.get("LocaleFoderName", "")
+               if isinstance(general, dict) else "")
+        if not isinstance(loc, str):
+            loc = ""
         if loc:
             _cm.add_option("LanguageCode", loc[:2].lower())
     except Exception:

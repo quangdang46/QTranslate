@@ -214,7 +214,7 @@ finally:
 # --- 4. extensions get_config: suffix redaction ----------------------------
 from qtranslate import extensions as EXT  # noqa: E402
 
-_api = object.__new__(EXT.ExtensionAPI)
+_api = EXT.ExtensionAPI(EXT.ExtensionManager())  # host-constructed, ungated
 _fake_cfg = {
     "General": {"DeeplApiKey": "DL", "GoogleVisionApiKey": "GV",
                 "LibreTranslateApiKey": "LT", "AiMaxTokens": 4096,
