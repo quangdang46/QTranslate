@@ -265,11 +265,33 @@ ck("page shows the LEGACY defaults for the new rows",
          "HotKeyReplaceWithRewrite")}))
 page.close()
 win.close()
+# Proper Qt teardown (deleteLater + DeferredDelete delivery, then
+# quit): leaving live widgets/QApplication to interpreter
+# finalization segfaulted on macOS CI (rc=-11) after all checks ok.
+try:
+    from PySide6.QtCore import QEvent
+    for _w in list(_qapp.topLevelWidgets()):
+        _w.close()
+        _w.deleteLater()
+    _qapp.processEvents()
+    _qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    _qapp.quit()
+    _qapp.processEvents()
+    _qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+except Exception:  # noqa: BLE001
+    pass
 
 C.DEFAULT_PATH = _saved
+_code = 1 if FAIL else 0
 if FAIL:
     print("FAIL %d/%d" % (len(FAIL), n[0]))
     for f in FAIL:
         print("  -", f)
-    raise SystemExit(1)
-print("regress_hotkey_scope_split: all checks ok (%d assertions)" % n[0])
+else:
+    print("regress_hotkey_scope_split: all checks ok (%d assertions)" % n[0])
+sys.stdout.flush()
+sys.stderr.flush()
+if sys.platform == "darwin":
+    # Verdict flushed, teardown done; skip Qt finalization (rc=-11).
+    os._exit(_code)
+raise SystemExit(_code)

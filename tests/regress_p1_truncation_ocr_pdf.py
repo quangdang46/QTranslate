@@ -133,8 +133,14 @@ try:
     t0 = time.monotonic()
     lang = RG.detect_language("hello", budget=0.3)
     elapsed = time.monotonic() - t0
+    # "fr" is also a pass: on Windows the join can return a sliver
+    # BEFORE the deadline (timer granularity), letting the instant
+    # second detector answer inside the remaining budget -- that is
+    # the budget working, not leaking. What must not happen is
+    # waiting out the hung detector's 2s sleep.
     ck("detect budget time-boxes a hung detector",
-       lang == "auto" and elapsed < 1.5, "%s %.2fs" % (lang, elapsed))
+       lang in ("auto", "fr") and elapsed < 1.5,
+       "%s %.2fs" % (lang, elapsed))
 
     def boom(t):
         raise RuntimeError("down")

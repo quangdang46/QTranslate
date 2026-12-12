@@ -37,7 +37,9 @@ import threading
 import time
 import types
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Force (not setdefault): a CI preset must not turn this into a
+# native-clipboard suite.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -66,6 +68,14 @@ app = QApplication.instance() or QApplication([])
 cb = app.clipboard()
 MAIN_IDENT = threading.get_ident()
 REAL_PLATFORM = sys.platform
+# Sections 1-3 exercise the Qt-mime backend against the OFFSCREEN Qt
+# clipboard. On win32/darwin snapshot()/restore() dispatch to the REAL
+# native clipboard (Win32 formats / NSPasteboard) while cb.setMimeData
+# writes the offscreen one -- mismatched backends that mutated the CI
+# runner's clipboard and crashed natively (win rc=3221225477, mac
+# rc=-11). Pin the dispatch to the linux Qt path; the native win/mac
+# backends are covered with fakes in sections 4-5.
+sys.platform = "linux"
 
 
 class _BoomPyperclip:
@@ -214,14 +224,13 @@ finally:
     CB._qt_clipboard = _real_qt_clipboard
 
 # Signature covers rich formats: same text, different html differs.
-if REAL_PLATFORM.startswith("linux"):
-    set_rich(html="<b>one</b>")
-    sig1 = CB.signature()
-    set_rich(html="<i>two</i>")
-    sig2 = CB.signature()
-    ck("signature distinguishes rich re-copy with same text",
-       sig1 is not None and sig2 is not None and sig1 != sig2,
-       repr((sig1, sig2)))
+set_rich(html="<b>one</b>")
+sig1 = CB.signature()
+set_rich(html="<i>two</i>")
+sig2 = CB.signature()
+ck("signature distinguishes rich re-copy with same text",
+   sig1 is not None and sig2 is not None and sig1 != sig2,
+   repr((sig1, sig2)))
 
 # === 2. never overwrite a newer user copy =============================
 
@@ -522,7 +531,7 @@ try:
        pb.stringForType_("public.utf8-plain-text") == "captured",
        repr(pb.stringForType_("public.utf8-plain-text")))
 finally:
-    sys.platform = REAL_PLATFORM
+    sys.platform = "linux"
     if _saved_appkit is not None:
         sys.modules["AppKit"] = _saved_appkit
     else:
@@ -644,18 +653,40 @@ try:
     ck("windows CF_BITMAP alone fails snapshot closed",
        CB.snapshot() is None)
 finally:
-    sys.platform = REAL_PLATFORM
+    sys.platform = "linux"
     CB._win32_apis = _saved_win_apis
     with CB._STATE_LOCK:
         CB._LAST_OWN_WRITE = None
 
 cb.clear()
 app.processEvents()
+try:
+    from PySide6.QtCore import QEvent
+    for _w in list(app.topLevelWidgets()):
+        _w.close()
+        _w.deleteLater()
+    app.processEvents()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.quit()
+    app.processEvents()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+except Exception:  # noqa: BLE001
+    pass
+sys.platform = REAL_PLATFORM
 
+_code = 1 if fail else 0
 if fail:
     print("FAIL %d/%d" % (len(fail), n[0]))
     for f in fail:
         print("  -", f)
-    raise SystemExit(1)
-print("regress_p1_clipboard_robustness: all checks ok (%d assertions)"
-      % n[0])
+else:
+    print("regress_p1_clipboard_robustness: all checks ok (%d assertions)"
+          % n[0])
+sys.stdout.flush()
+sys.stderr.flush()
+if REAL_PLATFORM in ("darwin", "win32"):
+    # Verdict printed/flushed and Qt teardown done above; interpreter
+    # finalization destroying QApplication segfaulted on mac CI
+    # (rc=-11) and access-violated on Windows (rc=3221225477).
+    os._exit(_code)
+raise SystemExit(_code)
