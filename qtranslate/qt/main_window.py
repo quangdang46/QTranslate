@@ -210,27 +210,18 @@ class MainWindow(Base):
     # ---------------------------------------------------------------- build
     def _build(self):
         app = self.app
-        # Appearance.ColorBack/ColorText/ColorFrame are THIS window's
-        # colours (native's defaults: back 0xf0f0f0, text black, frame
-        # 0x7a6c5d) -- the Options page's three swatches. They are NOT
-        # the popup's; popup.py keeps its own theme-derived colours.
-        try:
-            from qtranslate_style import popup_colors
-            _cbg, _ctx, _cfr = popup_colors()
-        except Exception:
-            _cbg = _ctx = _cfr = None
-        self._mw_bg = _cbg or "#f0f0f0"
-        self._mw_text = _ctx or "#000000"
-        self._mw_frame = _cfr or "#7e7e7e"
-        try:
-            _pal = self.palette()
-            _pal.setColor(QPalette.ColorRole.Window,
-                          QColor(self._mw_bg))
-            _pal.setColor(QPalette.ColorRole.WindowText,
-                          QColor(self._mw_text))
-            self.setPalette(_pal)
-        except Exception:
-            pass
+        # Pane colours follow the ACTIVE THEME palette, not the
+        # Appearance.ColorBack/ColorText config swatches: those are
+        # light-theme constants, and pinning pane text to their black
+        # left Theme120/121 black-on-black (the dark face came from
+        # the app stylesheet, the text colour never moved).
+        # refresh_theme() re-reads the palette on every theme change.
+        self._mw_bg = "#f0f0f0"
+        self._mw_text = "#000000"
+        self._mw_frame = "#7e7e7e"
+        self._mw_pane_bg = "#ffffff"
+        self._mw_dim = "#6d6d6d"
+        self._pane_font = _pane_font()
         # ---- nav row (capture y 31..58) ---------------------------------
         # The back/forward pair is ONE joined button with a divider, and
         # the two arrows are the icons recovered from the binary.
@@ -247,10 +238,10 @@ class MainWindow(Base):
         # A 1px #7e7e7e frame around a white edit. The text starts three
         # pixels inside the frame; the scrollbar is 17px wide and its
         # thumb 2px, at the far right of the pane.
-        rect(self, 5, 61, 507, 150, "#ffffff", "srcbg")
+        self._src_bg = rect(self, 5, 61, 507, 150, "#ffffff", "srcbg")
         vline(self, 4, 59, 212, self._mw_frame)
         vline(self, 511, 60, 212, self._mw_frame)
-        pane_family, pane_pts, pane_px = _pane_font()
+        pane_family, pane_pts, pane_px = self._pane_font
         self.src = QTextEdit()
         self.src.setObjectName("pane")
         self.src.setAcceptRichText(False)
@@ -259,13 +250,7 @@ class MainWindow(Base):
         # rule, which would otherwise put a 1px #7e7e7e border on the
         # pane -- native's pane has no border of its own, only the frame
         # drawn around it.
-        self.src.setStyleSheet(
-            "QTextEdit#pane{background:transparent;border:none;color:%s;"
-            'font-family:"%s";font-size:%dpx;'
-            "QScrollBar:vertical{background:#f0f0f0;width:16px;margin:0;}"
-            "QScrollBar::handle:vertical{background:%s;margin:0 7px;"
-            "min-height:20px;}}"
-            % (self._mw_text, pane_family, pane_px, THUMB))
+        pass  # stylesheet: refresh_theme() below
         put(self, self.src, 7, 61, 504, 150)
         self.src.document().setDefaultFont(QFont(pane_family, pane_pts))
         self.src.document().setDocumentMargin(0)
@@ -299,7 +284,7 @@ class MainWindow(Base):
         hline(self, 242, 4, 512, self._mw_frame)
 
         # ---- result pane (capture y 242..392) ----------------------------
-        rect(self, 5, 244, 507, 148, "#ffffff", "resbg")
+        self._res_bg = rect(self, 5, 244, 507, 148, "#ffffff", "resbg")
         vline(self, 4, 242, 393, self._mw_frame)
         vline(self, 511, 243, 393, self._mw_frame)
         self.out = QTextEdit()
@@ -308,10 +293,7 @@ class MainWindow(Base):
         self.out.setFrameShape(QTextEdit.NoFrame)
         self.out.setReadOnly(True)
         self.out.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.out.setStyleSheet(
-            "#pane{background:transparent;border:none;color:%s;"
-            'font-family:"%s";font-size:%dpx;}'
-            % (self._mw_text, pane_family, pane_px))
+        pass  # stylesheet: refresh_theme() below
         self.out.document().setDefaultFont(QFont(pane_family, pane_pts))
         self.out.document().setDocumentMargin(0)
         # B2: an empty pane, not EMPTY_RESULT -- the old placeholder
@@ -350,10 +332,7 @@ class MainWindow(Base):
         self.back.setFrameShape(QTextEdit.NoFrame)
         self.back.setReadOnly(True)
         self.back.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.back.setStyleSheet(
-            "#pane{background:transparent;border:none;color:%s;"
-            'font-family:"%s";font-size:%dpx;}'
-            % (self._mw_text, pane_family, pane_px))
+        pass  # stylesheet: refresh_theme() below
         self.back.document().setDefaultFont(QFont(pane_family, pane_pts))
         self.back.document().setDocumentMargin(0)
         self.back.setPlainText("")
@@ -538,7 +517,203 @@ class MainWindow(Base):
         self.statusbar = StatusBar(app, self)
         self.statusbar.setVisible(False)
         self._sb_extra = _SB_H + 4
+        # Design geometry of every direct child, for the elastic
+        # relayout: the window is resizable, so resizeEvent stretches
+        # the panes/strip from these measured rects instead of
+        # leaving the content pinned top-left in a void.
+        from PySide6.QtWidgets import QWidget as _QW
+        self._design = {id(c): (c, c.geometry())
+                        for c in self.children()
+                        if isinstance(c, _QW) and c is not self.statusbar}
+        self.refresh_theme()
         self.apply_pane_visibility()
+        self._relayout()
+
+    # ---------------------------------------------------------- theme
+    def refresh_theme(self):
+        """Recolour the window's own chrome from the active palette.
+
+        The app stylesheet recolours stock controls on a theme
+        change, but the panes carry widget-level stylesheets (the
+        ID selector that keeps the app border off them) and the
+        pane backgrounds/frame rules are plain frames -- none of
+        those moved, so a dark theme kept black pane text on its
+        near-black edit face. Everything painted here now derives
+        from ``qtranslate_style.active_palette()``, whose contrast
+        pass guarantees edit_text reads on edit_bg."""
+        try:
+            from qtranslate_style import active_palette
+            pal = active_palette()
+        except Exception:
+            return
+        self._mw_bg = pal["face"]
+        self._mw_text = pal["edit_text"]
+        self._mw_frame = pal["edit_border"]
+        self._mw_pane_bg = pal["edit_bg"]
+        self._mw_dim = pal["dim"]
+        try:
+            _pal = self.palette()
+            _pal.setColor(QPalette.ColorRole.Window, QColor(pal["face"]))
+            _pal.setColor(QPalette.ColorRole.WindowText,
+                          QColor(pal["text"]))
+            _pal.setColor(QPalette.ColorRole.Base, QColor(pal["edit_bg"]))
+            _pal.setColor(QPalette.ColorRole.Text,
+                          QColor(pal["edit_text"]))
+            self.setPalette(_pal)
+        except Exception:
+            pass
+        family, _pts, px = getattr(self, "_pane_font", _pane_font())
+        pane = ("background:%s;border:none;color:%s;"
+                'font-family:"%s";font-size:%dpx;'
+                % (self._mw_pane_bg, self._mw_text, family, px))
+        src = getattr(self, "src", None)
+        if src is not None:
+            src.setStyleSheet(
+                "QTextEdit#pane{%s}"
+                "QScrollBar:vertical{background:%s;width:16px;margin:0;}"
+                "QScrollBar::handle:vertical{background:%s;margin:0 7px;"
+                "min-height:20px;}"
+                % (pane, pal["face"], pal["thumb"]))
+        for name in ("out", "back"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setStyleSheet("#pane{%s}" % pane)
+        for name in ("_src_bg", "_res_bg"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setStyleSheet(
+                    "QFrame#%s{background:%s;border:none;}"
+                    % (w.objectName(), self._mw_pane_bg))
+        # 1px frame rules around the panes.
+        try:
+            from PySide6.QtWidgets import QFrame as _QF
+            for c in self.children():
+                if isinstance(c, _QF) and c.objectName() == "r" and \
+                        (c.width() == 1 or c.height() == 1) and \
+                        max(c.width(), c.height()) > 100:
+                    c.setStyleSheet(
+                        "QFrame#r{background:%s;border:none;}"
+                        % self._mw_frame)
+        except Exception:
+            pass
+        defn = getattr(self, "defn", None)
+        if defn is not None:
+            defn.setStyleSheet(
+                "color:%s;font-size:10px;padding:0 2px;" % self._mw_dim)
+        btn_qss = (
+            "QPushButton{border:1px solid %s;border-radius:3px;"
+            "padding:0 6px;font-size:10px;color:%s;background:%s;}"
+            "QPushButton:checked{background:%s;border-color:%s;}"
+            % (pal["btn_border"], pal["btn_text"], pal["btn_top"],
+               pal["strip_sel"], pal["btn_border"]))
+        for b in (getattr(self, "_extra_buttons", {}) or {}).values():
+            b.setStyleSheet(btn_qss)
+        tool_qss = (
+            "QToolButton{border:1px solid %s;border-radius:3px;"
+            "padding:0 5px;font-size:10px;color:%s;background:%s;}"
+            % (pal["btn_border"], pal["btn_text"], pal["btn_top"]))
+        for name in ("extra_src_btn", "extra_gear", "extra_listen"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setStyleSheet(tool_qss)
+        for lbl in (getattr(self, "panels", {}) or {}).values():
+            lbl.setStyleSheet(
+                "background:%s;color:%s;border:1px solid %s;"
+                % (pal["face"], pal["text"], pal["border"]))
+        sb = getattr(self, "statusbar", None)
+        if sb is not None and hasattr(sb, "refresh_theme"):
+            sb.refresh_theme()
+
+    # --------------------------------------------------------- resize
+    def _relayout(self):
+        """Stretch the measured layout to the current window size.
+
+        Extra width goes to the panes, the language combos and the
+        provider strip; extra height splits between the source and
+        result panes. At the design size (514x391 + status strip)
+        every rect lands exactly where the capture put it."""
+        design = getattr(self, "_design", None)
+        if not design:
+            return
+        sb = getattr(self, "statusbar", None)
+        # isHidden, not isVisible: during build/show the parent is
+        # not on screen yet, so isVisible() reads False and the
+        # status strip's 22px leaked into the panes as extra height.
+        sb_h = (int(getattr(self, "_sb_extra", 0))
+                if sb is not None and not sb.isHidden() else 0)
+        dx = max(0, self.width() - self.SIZE[0])
+        dy = max(0, self.height() - sb_h - self.SIZE[1])
+        dy_src, dy_res = dy // 2, dy - dy // 2
+        strip_ids = set()
+        for b, ico, lab, _has in getattr(self, "_strip_cells", ()) or ():
+            strip_ids.update((id(b), id(ico), id(lab)))
+        for wid, (c, g) in design.items():
+            if wid in strip_ids:
+                continue
+            x, y, w, h = g.x(), g.y(), g.width(), g.height()
+            # ---- vertical bands (client coords, design height 391)
+            if y >= 360:                    # rules + strip row
+                y += dy
+            elif y >= 212:                  # result pane band
+                y += dy_src
+                if h > 50:
+                    h += dy_res
+                elif y - dy_src >= 330:     # bottom icons/panel
+                    y += dy_res
+            elif y >= 180:                  # grip + tool row
+                y += dy_src
+            elif y >= 28:                   # source pane band
+                if h > 50:
+                    h += dy_src
+                elif y >= 140:              # pane icons / panel strip
+                    y += dy_src
+            # ---- horizontal
+            if w >= 500:                    # panes, backgrounds, rules
+                w += dx
+            elif x >= 505:                  # right frame line
+                x += dx
+            elif y < 28 and x >= 440:       # nav menu button + icon
+                x += dx
+            elif 28 <= y < 360 and x >= 440 and w <= 30:
+                x += dx                     # pane corner icons
+            elif c is getattr(self, "cmb_src", None):
+                w += dx // 2
+            elif c is getattr(self, "cmb_tgt", None):
+                x += dx // 2
+                w += dx - dx // 2
+            elif c is getattr(self, "btn_swap", None):
+                x += dx // 2
+            elif c is getattr(self, "btn_go", None):
+                x += dx
+            elif 180 <= y < 212 and 220 <= x < 240:
+                x += dx // 2                # swap icon rides its button
+            elif 180 <= y < 212 and 240 <= x <= 270:
+                x += dx // 2                # splitter grip dots
+            elif c in (getattr(self, "panels", {}) or {}).values():
+                w += dx
+            c.setGeometry(x, y, w, h)
+        # Provider strip subdivides the full width.
+        cells = getattr(self, "_strip_cells", ()) or ()
+        total = len(cells)
+        if total:
+            avail = self.width() - 6
+            slot = avail // total
+            strip_y = 366 + dy
+            for i, (b, ico, lab, _has) in enumerate(cells):
+                bx = 3 + slot * i
+                bw = avail - slot * i if i == total - 1 else slot
+                b.setGeometry(bx, strip_y, bw, 22)
+                ico.move(bx + 2, strip_y + 3)
+                # Re-cut the label for the CURRENT cell width: the
+                # design-width truncation ("Ba...") stayed frozen
+                # when the window grew.
+                name = b.property("service") or ""
+                lab.setText(self._strip_label(name, bw))
+                lab.setMinimumWidth(0)
+                lab.setMaximumWidth(16777215)
+                lab.setGeometry(bx + 26, strip_y + 3,
+                                max(10, bw - 30), 16)
+        self._place_statusbar()
 
     def apply_pane_visibility(self):
         """Honour native's three Show*Pane settings.
@@ -605,7 +780,9 @@ class MainWindow(Base):
                 if not isinstance(child, _W) or child in keep:
                     continue
                 try:
-                    cy = child.y() + child.height() // 2 + oy
+                    _d = (getattr(self, "_design", {}) or {}).get(id(child))
+                    _g = _d[1] if _d else child.geometry()
+                    cy = _g.y() + _g.height() // 2 + oy
                 except Exception:
                     continue
                 if cy < 55:
@@ -1447,7 +1624,7 @@ class MainWindow(Base):
 
     def resizeEvent(self, event):                 # noqa: N802 (Qt name)
         super().resizeEvent(event)
-        self._place_statusbar()
+        self._relayout()
         self._queue_geometry_save()
 
     def moveEvent(self, event):                   # noqa: N802 (Qt name)

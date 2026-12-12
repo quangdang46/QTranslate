@@ -215,6 +215,11 @@ def _theme_palette(theme):
 
     # Menus have no theme section; they follow the window face so a
     # dark theme does not leave a #f9f9f9 menu under light text.
+    # Provider strip follows the button face on a theme (the measured
+    # light greys left a bright band across a dark window).
+    pal["strip_top"], pal["strip_bot"] = pal["btn_top"], pal["btn_bot"]
+    pal["strip_sel"] = _mix(pal["btn_bot"], pal["face"], 0.35)
+    pal["strip_sel_border"] = pal["btn_border"]
     pal["menu_bg"] = pal["face"] if _lum(pal["face"]) < 0.6 else "#f9f9f9"
     pal["menu_border"] = pal["border"]
     pal["menu_sel"] = pal["accent"]
@@ -437,6 +442,16 @@ def apply_style(app: QApplication, theme=None):
     app.setPalette(P)
     f = QFont(family); f.setPixelSize(px); app.setFont(f)
     app.setStyleSheet(qss(pal, family, px))
+
+
+def active_palette():
+    """Copy of the palette ``apply_style`` last installed (measured
+    defaults before the first call). Widgets that paint their own
+    chrome -- main-window panes, status bar -- read colours from here
+    so a theme change recolours them too instead of leaving the
+    config-file black-on-white behind on a dark face."""
+    pal = _ACTIVE.get("pal")
+    return dict(pal) if pal else _palette(None)
 
 
 def apply_font(app: QApplication, name=None, size=None):

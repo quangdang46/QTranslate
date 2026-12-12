@@ -879,16 +879,25 @@ class PopupWindow(QWidget):
         # line the one-line body height then hides.
         body_h = _measure(result or "", w - self._text_margin(),
                           self.lbl_text.font())
+        # The document margin is VERTICAL too: _measure returns the
+        # glyph block alone, so a body sized to it clipped the last
+        # line mid-glyph behind the provider strip (measured: 53px
+        # document in a 45px body). Add both margins back.
+        body_h += self._text_margin()
         # .tmp PopupSizing caps the body at a screen fraction and scrolls
-        # the rest; QTextEdit scrolls internally once body_h is capped.
+        # the rest; QTextEdit scrolls internally once body_h is capped
+        # (ScrollBarAsNeeded). The absolute cap keeps a huge result a
+        # popup even on a tall display.
+        cap = 560
         try:
             from PySide6.QtGui import QGuiApplication as _QGA
             scr = _QGA.screenAt(QCursor.pos()) or _QGA.primaryScreen()
             if scr is not None:
-                body_h = min(body_h,
-                             int(scr.availableGeometry().height() * 0.55))
+                cap = min(cap,
+                          int(scr.availableGeometry().height() * 0.55))
         except Exception:
             pass
+        body_h = min(body_h, max(60, cap))
         # .tmp DefinitionStrip height is measured at the REAL width --
         # a wrapping pane asked at its old width clips or squeezes flat.
         # Glosses are capped ~150 chars upstream, so ~3 lines is the
@@ -900,7 +909,7 @@ class PopupWindow(QWidget):
                 defn_txt_h = min(
                     _measure(self._defn_text,
                              max(40, w - 2 * PAD - self._text_margin()),
-                             self.defn.font()), 72)
+                             self.defn.font()) + self._text_margin(), 80)
             except Exception:
                 defn_txt_h = 0
         defn_block = (defn_txt_h + 6) if defn_txt_h else 0
@@ -914,7 +923,7 @@ class PopupWindow(QWidget):
                 cmp_txt_h = min(
                     _measure(self._cmp_text,
                              max(40, w - 2 * PAD - self._text_margin()),
-                             self.compare.font()), 120)
+                             self.compare.font()) + self._text_margin(), 128)
             except Exception:
                 cmp_txt_h = 0
         cmp_block = (cmp_txt_h + 6) if cmp_txt_h else 0
