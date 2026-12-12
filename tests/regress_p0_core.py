@@ -35,7 +35,8 @@ DOC.translate_document(src, out, "en", "vi", lambda t, s, d: "X" + t)
 check("document ok writes", open(out).read() == "Xhello\nXworld\n")
 # dialog translator checks res.ok (source pin; Qt-free check)
 dlg = open(os.path.join(os.path.dirname(__file__), "..", "qtranslate",
-                        "qt", "document_dialog.py")).read()
+                        "qt", "document_dialog.py"),
+           encoding="utf-8").read()
 check("dialog checks res.ok", 'getattr(res, "ok", False)' in dlg)
 
 # 2. Config race: 8 threads x 50 locked updates, no loss/corrupt.
@@ -80,8 +81,11 @@ payload = "a" * 4500
 check("write_text long ok", sendkeys.write_text(payload, backend=kb))
 check("write_text no truncation", "".join(kb.parts) == payload
       and len(kb.parts) == 3)
+# encoding pinned: app.py is UTF-8, Windows default cp1252 cannot
+# decode it (this crashed the suite on windows-latest after the
+# write_text checks, before FAILURES could print).
 app_src = open(os.path.join(os.path.dirname(__file__), "..", "qtranslate",
-                            "qt", "app.py")).read()
+                            "qt", "app.py"), encoding="utf-8").read()
 check("replace accepts [ payload",
       'payload.startswith("[")' not in app_src)
 check("replace revalidates foreground",

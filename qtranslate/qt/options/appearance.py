@@ -252,12 +252,21 @@ class AppearancePage(OptionsBase):
         if str(scale) not in svals:
             svals.insert(0, str(scale))
         label(self, 158, 472, "UI scale:")
-        c_scale = combo(self, 398, 464, 114, str(scale), values=svals)
+        # Place combo + hint by MEASURED hint width: at a fixed x=518
+        # the hint overflowed the 644px dialog under wider Windows
+        # fonts (geometry right=710) and was clipped. The combo only
+        # ever shows <=3 digits, so it yields width/position first.
+        hint = label(self, 518, 472, "% (after restart)",
+                     color="#777777")
+        hint_w = hint.width()
+        combo_w = 84
+        combo_x = min(398, self.SIZE[0] - 8 - hint_w - 6 - combo_w)
+        c_scale = combo(self, combo_x, 464, combo_w, str(scale),
+                        values=svals)
         c_scale.activated.connect(
             lambda _i: cfg_set("Appearance", "UiScale",
                                int(c_scale.currentText())))
-        label(self, 518, 472, "% (after restart)",
-              color="#777777")
+        hint.move(combo_x + combo_w + 6, hint.y())
 
         # .tmp AppearancePanel fonts_group: the editor font is separate
         # from the UI font (Basics page "Font name"/"Text size"). Empty

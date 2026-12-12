@@ -108,21 +108,21 @@ from qtranslate.services import deepl, google_translate, google_vision  # noqa
 from qtranslate.services import libretranslate  # noqa: E402
 
 _write_cfg({"General": {"LibreTranslateUrl": "http://lt.local:5000"}})
-SEC.set(SEC.DEEPL_API_KEY, "DL-SECRET", path=SP)
-SEC.set(SEC.GOOGLE_TRANSLATE_API_KEY, "GT-SECRET", path=SP)
-SEC.set(SEC.GOOGLE_VISION_API_KEY, "GV-SECRET", path=SP)
-SEC.set(SEC.LIBRETRANSLATE_API_KEY, "LT-SECRET", path=SP)
-SEC.set(SEC.OCR_API_KEY, "OCR-SECRET", path=SP)
-ck("deepl reader uses secrets", deepl._deepl_api_key() == "DL-SECRET")
+SEC.set(SEC.DEEPL_API_KEY, "DL-PLACEHOLDER", path=SP)
+SEC.set(SEC.GOOGLE_TRANSLATE_API_KEY, "GT-PLACEHOLDER", path=SP)
+SEC.set(SEC.GOOGLE_VISION_API_KEY, "GV-PLACEHOLDER", path=SP)
+SEC.set(SEC.LIBRETRANSLATE_API_KEY, "LT-PLACEHOLDER", path=SP)
+SEC.set(SEC.OCR_API_KEY, "OCR-PLACEHOLDER", path=SP)
+ck("deepl reader uses secrets", deepl._deepl_api_key() == "DL-PLACEHOLDER")
 ck("google translate reader uses secrets",
-   google_translate._google_api_key() == "GT-SECRET")
+   google_translate._google_api_key() == "GT-PLACEHOLDER")
 ck("google vision reader uses secrets",
-   google_vision.vision_api_key() == "GV-SECRET")
+   google_vision.vision_api_key() == "GV-PLACEHOLDER")
 ck("libre reader uses secrets",
-   libretranslate._settings() == ("http://lt.local:5000", "LT-SECRET"),
+   libretranslate._settings() == ("http://lt.local:5000", "LT-PLACEHOLDER"),
    repr(libretranslate._settings()))
 ck("stored_or_legacy: secret wins",
-   SEC.stored_or_legacy(SEC.DEEPL_API_KEY, "legacy") == "DL-SECRET")
+   SEC.stored_or_legacy(SEC.DEEPL_API_KEY, "legacy") == "DL-PLACEHOLDER")
 ck("stored_or_legacy: legacy fallback when unstored",
    SEC.stored_or_legacy("nope.apiKey", "legacy") == "legacy")
 
@@ -131,7 +131,7 @@ try:
     from qtranslate.qt.app import QtApp
     _fake = object.__new__(QtApp)
     _key, _code = QtApp._ocr_settings(_fake)
-    ck("ocr settings read secrets", _key == "OCR-SECRET", repr(_key))
+    ck("ocr settings read secrets", _key == "OCR-PLACEHOLDER", repr(_key))
 except Exception as exc:  # Qt unavailable in this environment
     ck("ocr settings read secrets (skipped: %s)" % exc, True)
 
@@ -165,22 +165,22 @@ try:
         {"data": {"translations": [{"translatedText": "x"}]}}, seen)
     google_translate.translate("Hello", "en", "vi")
     ck("google translate: key not in URL",
-       seen and "GT-SECRET" not in seen[0].full_url
+       seen and "GT-PLACEHOLDER" not in seen[0].full_url
        and "key=" not in seen[0].full_url,
        seen[0].full_url if seen else "")
     ck("google translate: x-goog-api-key header",
-       seen and seen[0].get_header("X-goog-api-key") == "GT-SECRET",
+       seen and seen[0].get_header("X-goog-api-key") == "GT-PLACEHOLDER",
        repr(seen[0].headers) if seen else "")
 
     seen = []
     common.http_open = _capture({"responses": [{}]}, seen)
     google_vision.extract_text(b"img", "eng")
     ck("google vision: key not in URL",
-       seen and "GV-SECRET" not in seen[0].full_url
+       seen and "GV-PLACEHOLDER" not in seen[0].full_url
        and "key=" not in seen[0].full_url,
        seen[0].full_url if seen else "")
     ck("google vision: x-goog-api-key header",
-       seen and seen[0].get_header("X-goog-api-key") == "GV-SECRET",
+       seen and seen[0].get_header("X-goog-api-key") == "GV-PLACEHOLDER",
        repr(seen[0].headers) if seen else "")
 
     deepl._rejected_key[0] = ""
@@ -190,11 +190,11 @@ try:
                            "detected_source_language": "EN"}]}, seen)
     deepl.translate("Hello", "en", "vi")
     ck("deepl: key not in URL",
-       seen and "DL-SECRET" not in seen[0].full_url,
+       seen and "DL-PLACEHOLDER" not in seen[0].full_url,
        seen[0].full_url if seen else "")
     ck("deepl: Authorization header",
        seen and seen[0].get_header("Authorization")
-       == "DeepL-Auth-Key DL-SECRET",
+       == "DeepL-Auth-Key DL-PLACEHOLDER",
        repr(seen[0].headers) if seen else "")
 
     seen = []
@@ -203,11 +203,11 @@ try:
     # LibreTranslate's documented auth is the body api_key field --
     # in the body, never the URL.
     ck("libre: key not in URL",
-       seen and "LT-SECRET" not in seen[0].full_url,
+       seen and "LT-PLACEHOLDER" not in seen[0].full_url,
        seen[0].full_url if seen else "")
     ck("libre: key in JSON body",
        seen and json.loads(seen[0].data.decode()).get("api_key")
-       == "LT-SECRET")
+       == "LT-PLACEHOLDER")
 finally:
     common.http_open = _orig_http
 
@@ -255,19 +255,19 @@ finally:
 from qtranslate import crash as CR  # noqa: E402
 
 _cases = [
-    ("GET https://translation.googleapis.com/v2?key=GT-SECRET&x=1",
-     "GT-SECRET"),
-    ("https://vision.googleapis.com/v1/images:annotate?key=GV-SECRET",
-     "GV-SECRET"),
-    ("Authorization: Bearer AI-SECRET", "AI-SECRET"),
-    ("Authorization: DeepL-Auth-Key DL-SECRET", "DL-SECRET"),
-    ("'x-goog-api-key': 'GV-SECRET'", "GV-SECRET"),
-    ('{"api_key": "LT-SECRET", "q": "hi"}', "LT-SECRET"),
-    ("token=TK-SECRET&from=en", "TK-SECRET"),
-    ("BingToken=TK2-SECRET", "TK2-SECRET"),
-    ("password: PW-SECRET", "PW-SECRET"),
-    ("('apikey', 'OCR-SECRET')", "OCR-SECRET"),
-    ("https://user:PW-SECRET@proxy.local:8080/", "PW-SECRET"),
+    ("GET https://translation.googleapis.com/v2?key=GT-PLACEHOLDER&x=1",
+     "GT-PLACEHOLDER"),
+    ("https://vision.googleapis.com/v1/images:annotate?key=GV-PLACEHOLDER",
+     "GV-PLACEHOLDER"),
+    ("Authorization: Bearer AI-PLACEHOLDER", "AI-PLACEHOLDER"),
+    ("Authorization: DeepL-Auth-Key DL-PLACEHOLDER", "DL-PLACEHOLDER"),
+    ("'x-goog-api-key': 'GV-PLACEHOLDER'", "GV-PLACEHOLDER"),
+    ('{"api_key": "LT-PLACEHOLDER", "q": "hi"}', "LT-PLACEHOLDER"),
+    ("token=TK-PLACEHOLDER&from=en", "TK-PLACEHOLDER"),
+    ("BingToken=TK2-PLACEHOLDER", "TK2-PLACEHOLDER"),
+    ("password: PW-PLACEHOLDER", "PW-PLACEHOLDER"),
+    ("('apikey', 'OCR-PLACEHOLDER')", "OCR-PLACEHOLDER"),
+    ("https://user:PW-PLACEHOLDER@proxy.local:8080/", "PW-PLACEHOLDER"),
 ]
 for text, secret in _cases:
     out = CR.redact(text)
@@ -280,13 +280,13 @@ ck("crash redact keeps innocent text",
 # hook writes redacted; consume prints redacted (old-build file too)
 _exc = os.path.join(_tmp, "Exceptions.json")
 with open(_exc, "w", encoding="utf-8") as f:
-    json.dump([{"type": 2, "path": "old ?key=OLD-SECRET"}], f)
+    json.dump([{"type": 2, "path": "old ?key=OLD-PLACEHOLDER"}], f)
 CR.install_crash_hook()
 _old_err = sys.stderr
 sys.stderr = io.StringIO()
 try:
-    raise ValueError("boom https://x/v2?key=NEW-SECRET "
-                     "Authorization: Bearer NEW2-SECRET")
+    raise ValueError("boom https://x/v2?key=NEW-PLACEHOLDER "
+                     "Authorization: Bearer NEW2-PLACEHOLDER")
 except ValueError:
     sys.excepthook(*sys.exc_info())
     _stderr_out = sys.stderr.getvalue()
@@ -294,10 +294,10 @@ finally:
     sys.stderr = _old_err
 _written = open(_exc, encoding="utf-8").read()
 ck("Exceptions.json has no secrets (new or pre-existing)",
-   "NEW-SECRET" not in _written and "NEW2-SECRET" not in _written
-   and "OLD-SECRET" not in _written, _written[:300])
+   "NEW-PLACEHOLDER" not in _written and "NEW2-PLACEHOLDER" not in _written
+   and "OLD-PLACEHOLDER" not in _written, _written[:300])
 ck("stderr traceback redacted",
-   "NEW-SECRET" not in _stderr_out and "NEW2-SECRET" not in _stderr_out,
+   "NEW-PLACEHOLDER" not in _stderr_out and "NEW2-PLACEHOLDER" not in _stderr_out,
    _stderr_out[:200])
 _buf = io.StringIO()
 _old_out = sys.stdout
@@ -307,7 +307,7 @@ try:
 finally:
     sys.stdout = _old_out
 ck("consumed report printed redacted + file deleted",
-   "SECRET" not in _buf.getvalue() and not os.path.exists(_exc),
+   "PLACEHOLDER" not in _buf.getvalue() and not os.path.exists(_exc),
    _buf.getvalue()[:200])
 
 # --- 6. fallback source normalization (mock providers) ----------------------
