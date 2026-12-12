@@ -14,13 +14,22 @@
 
 Headless except for the MainWindow build (offscreen Qt).
 """
+import faulthandler
 import os
 import sys
 import tempfile
 
+# Native crash must leave a traceback + the last flushed check, not
+# a bare rc=-11 (mac CI): ck() flushes, faulthandler dumps stacks.
+faulthandler.enable()
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Force (not setdefault): a CI preset of cocoa/windows would build
+# real native windows/tray for MainWindow+QtApp and segfault before
+# the verdict (mac rc=-11); this suite only needs offscreen Qt and
+# never installs a native hotkey backend.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 FAIL = []
 n = [0]
@@ -29,10 +38,10 @@ n = [0]
 def ck(name, cond, detail=""):
     n[0] += 1
     if cond:
-        print("  ok", name)
+        print("  ok", name, flush=True)
     else:
         FAIL.append(name)
-        print("  FAIL", name, detail)
+        print("  FAIL", name, detail, flush=True)
 
 
 from qtranslate import config as C  # noqa: E402
@@ -264,7 +273,10 @@ ck("page shows the LEGACY defaults for the new rows",
         ("HotKeyShowImages", "HotKeyTranslate",
          "HotKeyReplaceWithRewrite")}))
 page.close()
+page.deleteLater()
 win.close()
+win.deleteLater()
+_qapp.processEvents()
 # Proper Qt teardown (deleteLater + DeferredDelete delivery, then
 # quit): leaving live widgets/QApplication to interpreter
 # finalization segfaulted on macOS CI (rc=-11) after all checks ok.
@@ -291,7 +303,8 @@ else:
     print("regress_hotkey_scope_split: all checks ok (%d assertions)" % n[0])
 sys.stdout.flush()
 sys.stderr.flush()
-if sys.platform == "darwin":
-    # Verdict flushed, teardown done; skip Qt finalization (rc=-11).
+if sys.platform in ("darwin", "win32"):
+    # Verdict flushed, teardown done; skip Qt finalization (rc=-11
+    # mac / access violation win during QApplication destruction).
     os._exit(_code)
 raise SystemExit(_code)

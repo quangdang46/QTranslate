@@ -467,6 +467,14 @@ def _fake_appkit(pb, refuse_items=False):
 
 
 _saved_appkit = sys.modules.get("AppKit")
+_saved_sequence = CB.sequence
+# The fake pasteboard needs its OWN generation counter: with the real
+# sequence() the guard sees the runner's unchanged changeCount while
+# the fake content changes, concludes "still ours", and overwrites
+# the simulated user copy (mac CI failure). Bump _fake_seq at every
+# simulated external copy, exactly as NSPasteboard would.
+_fake_seq = [100]
+CB.sequence = lambda: _fake_seq[0]
 try:
     sys.platform = "darwin"
 
@@ -501,11 +509,13 @@ try:
        snap == [[("public.utf8-plain-text", b"orig"),
                  ("public.html", b"<b>orig</b>")]], repr(snap))
     pb.items = [_FakePBItem([("public.utf8-plain-text", b"captured")])]
+    _fake_seq[0] += 1  # synthetic copy landed
     CB.note_own_clipboard(snap, "captured")
     ck("macOS restore puts types back",
        CB.restore(snap) is True
        and pb.stringForType_("public.html") == "<b>orig</b>")
     pb.items = [_FakePBItem([("public.utf8-plain-text", b"user new")])]
+    _fake_seq[0] += 1  # user copied after our restore
     ck("macOS restore preserves newer user copy",
        CB.restore(snap) is True
        and pb.stringForType_("public.utf8-plain-text") == "user new")
@@ -514,6 +524,7 @@ try:
     pb.items = [_FakePBItem([("public.utf8-plain-text", b"orig")])]
     snap = CB.snapshot()
     pb.items = [_FakePBItem([("public.utf8-plain-text", b"captured")])]
+    _fake_seq[0] += 1
     CB.note_own_clipboard(snap, "captured")
     sys.modules["AppKit"] = _fake_appkit(pb, refuse_items=True)
     clears_before = pb.clear_calls
@@ -532,6 +543,7 @@ try:
        repr(pb.stringForType_("public.utf8-plain-text")))
 finally:
     sys.platform = "linux"
+    CB.sequence = _saved_sequence
     if _saved_appkit is not None:
         sys.modules["AppKit"] = _saved_appkit
     else:
@@ -611,6 +623,12 @@ class _FakeWinClipboard:
 fake_win = _FakeWinClipboard()
 _saved_win_apis = CB._win32_apis
 CB._win32_apis = lambda: (fake_win, fake_win)
+# Same isolation as section 4: the guard must read the FAKE
+# clipboard's sequence number, not the runner's real one (which
+# stands still while fake formats change and would license
+# overwriting a simulated user copy).
+_win_seq = [200]
+CB.sequence = lambda: _win_seq[0]
 try:
     sys.platform = "win32"
     uni = "héllo".encode("utf-16-le") + b"\x00\x00"
@@ -622,6 +640,7 @@ try:
 
     # Our plain write, then restore.
     fake_win.formats = {13: "ours".encode("utf-16-le") + b"\x00\x00"}
+    _win_seq[0] += 1
     with CB._STATE_LOCK:
         CB._LAST_OWN_WRITE = {"text": "ours", "seq": None,
                               "at": time.monotonic() + 1}
@@ -632,6 +651,7 @@ try:
     # Newer user copy preserved.
     fake_win.formats = {13: "user new".encode("utf-16-le") + b"\x00\x00",
                         49321: b"<html>new</html>"}
+    _win_seq[0] += 1  # user copied after our restore
     ck("windows restore preserves newer user copy",
        CB.restore(snap) is True
        and fake_win.formats.get(49321) == b"<html>new</html>")
@@ -654,6 +674,7 @@ try:
        CB.snapshot() is None)
 finally:
     sys.platform = "linux"
+    CB.sequence = _saved_sequence
     CB._win32_apis = _saved_win_apis
     with CB._STATE_LOCK:
         CB._LAST_OWN_WRITE = None

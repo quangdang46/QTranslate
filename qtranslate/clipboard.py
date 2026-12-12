@@ -79,10 +79,24 @@ class _BackendMissing(Exception):
 # are normally restored within milliseconds and a leaked entry must
 # not accumulate.
 
-_STATE_LOCK = threading.Lock()
+_STATE_LOCK = threading.RLock()
 _SNAPSHOT_STATE = {}          # id(token) -> state dict (insertion ordered)
 _SNAPSHOT_STATE_CAP = 16
 _LAST_OWN_WRITE = None        # {"text": str, "seq": int} or None
+# Strict event ordering for own-write vs snapshot. Wall/monotonic
+# timestamps are NOT enough: Windows' monotonic clock ticks at
+# ~15.6 ms, so a write made BEFORE a snapshot can carry the same
+# timestamp as the snapshot and be mistaken for intermediate content
+# written after it -- restore then overwrites a user's identical
+# re-copy (win32 CI: "restore preserves user copy matching a stale
+# own write"). A process-local counter orders events exactly.
+_EVENT_ORDER = [0]
+
+
+def _next_order():
+    with _STATE_LOCK:
+        _EVENT_ORDER[0] += 1
+        return _EVENT_ORDER[0]
 
 
 def _register_snapshot(token, sig, seq, text):
@@ -90,6 +104,7 @@ def _register_snapshot(token, sig, seq, text):
         _SNAPSHOT_STATE[id(token)] = {
             "token": token, "snapshot_sig": sig, "snapshot_seq": seq,
             "snapshot_text": text, "at": time.monotonic(),
+            "order": _next_order(),
             "expected_sig": None,
             "expected_seq": None, "expected_text": None,
         }
@@ -147,7 +162,8 @@ def write_text(text) -> bool:
         with _STATE_LOCK:
             _LAST_OWN_WRITE = {"text": text,
                                "seq": _valid_seq(sequence()),
-                               "at": time.monotonic()}
+                               "at": time.monotonic(),
+                               "order": _next_order()}
     return bool(ok)
 
 
@@ -604,12 +620,25 @@ def _build_guard(token, expected_text):
     # content restore is allowed to overwrite. An older own write
     # whose text the user happens to re-copy later is the user's
     # newer copy, not ours.
-    if own is not None and state is not None \
-            and own.get("at", 0) >= state.get("at", 0):
+    if own is not None and state is not None and _own_after(own, state):
         guard["own_text"] = own["text"]
         if own["seq"] is not None:
             guard["seqs"].add(own["seq"])
     return guard
+
+
+def _own_after(own, state):
+    """True iff our last write provably happened after the snapshot.
+
+    Exact event counter when both records carry one; the timestamp
+    fallback (records injected without an order) must be STRICTLY
+    later -- equality is the stale-write ambiguity, never proof.
+    """
+    own_order = own.get("order")
+    state_order = state.get("order")
+    if isinstance(own_order, int) and isinstance(state_order, int):
+        return own_order > state_order
+    return own.get("at", 0) > state.get("at", 0)
 
 
 def _guard_allows(guard, sig, text, plain_only, seq):
