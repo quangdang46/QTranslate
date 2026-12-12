@@ -164,6 +164,24 @@ ck("AI Profiles page is indexed",
    "pages=%s ai_entries=%r" % (
        sorted(pages_in_idx),
        [h for h in idx if h["page"] == "AI Profiles"]))
+# Every non-excluded sidebar page is findable by its own name, even
+# when the geometry scan finds no row on it (wrapper pages under
+# another platform's font metrics): the index registers the page
+# label itself, like upstream's pageLabel match.
+ck("every searchable page is indexed",
+   {p for p in PAGES if p != "Extensions"} <= pages_in_idx,
+   "missing=%s" % sorted(
+       {p for p in PAGES if p != "Extensions"} - pages_in_idx))
+d._search.setText("AI Profiles")
+_qapp.processEvents()
+ck("page-name query hits the AI Profiles page",
+   d._search_results.count() >= 1
+   and any((d._search_results.item(i).data(Qt.UserRole) or {})
+           .get("page") == "AI Profiles"
+           for i in range(d._search_results.count())),
+   "count=%d" % d._search_results.count())
+d._search.setText("")
+_qapp.processEvents()
 from qtranslate.qt.options.ai_profiles import AIProfilesDialog
 _dlg = AIProfilesDialog(d)
 ck("AI capability profiles dialog constructs", _dlg is not None
