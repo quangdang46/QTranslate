@@ -248,6 +248,56 @@ ck("config-less pb does not clobber options", rep["to_kotlin"], str(rep))
 entries, k4 = read_pb(pb)
 ck("config-less pb got configuration_json", isinstance(k4, dict))
 
+# ------------------------------------------------- save vs Windows file locks
+# config.save's write-then-rename must survive a transient sharing
+# violation: on Windows an antivirus/indexer holding Options.json for
+# a few hundred ms made os.replace raise PermissionError, every
+# write-through caller swallowed it, and the setting silently never
+# landed (Appearance icon toggle on Windows CI). Simulate the lock.
+tmp, opts, pb = fresh_env()
+_real_replace = os.replace
+_lock = {"left": 3}
+
+
+def _locked_replace(src, dst):
+    if _lock["left"] > 0:
+        _lock["left"] -= 1
+        raise PermissionError(13, "sharing violation (simulated)")
+    return _real_replace(src, dst)
+
+
+os.replace = _locked_replace
+try:
+    C.save({"Appearance": {"PopupIcons": 28}}, opts)
+finally:
+    os.replace = _real_replace
+ck("save retries past a transient Windows file lock",
+   (C.load(opts) or {}).get("Appearance", {}).get("PopupIcons") == 28,
+   repr(C.load(opts)))
+ck("no tmp file is left behind after the retry",
+   not [f for f in os.listdir(tmp) if f.endswith(".tmp")],
+   str(os.listdir(tmp)))
+
+# A lock that never clears is a real error and must raise, not hang
+# or silently drop the write.
+_lock["left"] = 10 ** 9
+os.replace = _locked_replace
+_real_sleep = C.time.sleep
+C.time.sleep = lambda _s: None
+try:
+    try:
+        C.save({"Appearance": {"PopupIcons": 30}}, opts)
+        _raised = False
+    except PermissionError:
+        _raised = True
+finally:
+    os.replace = _real_replace
+    C.time.sleep = _real_sleep
+ck("save raises when the lock never clears", _raised)
+ck("the old file survives a failed save",
+   (C.load(opts) or {}).get("Appearance", {}).get("PopupIcons") == 28,
+   repr(C.load(opts)))
+
 if fails:
     print("FAIL %d" % len(fails))
     for f in fails:

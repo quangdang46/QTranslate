@@ -273,22 +273,58 @@ try:
     # label used to be created AFTER the button, painting the artwork
     # over it, and the stylesheet was a build-time snapshot -- clicks
     # wrote config but the row showed no state at all.
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest as _QTest
     from PySide6.QtWidgets import QPushButton
     basics._goto("Appearance")
     app.qapp.processEvents()
-    icon_btns = [w for w in basics.findChildren(QPushButton)
-                 if w.isCheckable() and not w.text().strip()]
+    # findChildren order is not a contract: pin left-to-right so
+    # icon_btns[0] is the bit-1 (book) toggle on every platform.
+    icon_btns = sorted(
+        (w for w in basics.findChildren(QPushButton)
+         if w.isCheckable() and not w.text().strip()),
+        key=lambda w: w.x())
     ck("the Appearance page has four icon toggles",
        len(icon_btns) == 4, str(len(icon_btns)))
     if len(icon_btns) == 4:
-        mask0 = int((_C.load() or {}).get("Appearance", {})
-                   .get("PopupIcons", 30))
-        icon_btns[0].click()
-        app.qapp.processEvents()
-        mask1 = int((_C.load() or {}).get("Appearance", {})
-                   .get("PopupIcons", 30))
+        def _mask():
+            return int((_C.load() or {}).get("Appearance", {})
+                       .get("PopupIcons", 30))
+
+        def _click_and_wait(btn, want):
+            # A real mouse click at the widget centre, the way a
+            # user lands it -- not QPushButton.click(). Wait for the
+            # window to be active/visible first (Windows CI runs a
+            # real platform plugin, where a click delivered before
+            # activation can be eaten), then poll the file: the
+            # write-through is synchronous, but a transient Windows
+            # sharing violation on Options.json is retried inside
+            # config.save, so give it a bounded window to land.
+            basics.activateWindow()
+            basics.raise_()
+            _QTest.qWaitForWindowActive(basics, 2000)
+            app.qapp.processEvents()
+            _QTest.mouseClick(btn, _Qt.LeftButton,
+                              pos=btn.rect().center())
+            for _ in range(40):
+                app.qapp.processEvents()
+                if _mask() == want:
+                    break
+                _QTest.qWait(50)
+            return _mask()
+
+        mask0 = _mask()
+        ck("the icon artwork does not swallow the toggle's clicks",
+           basics.childAt(icon_btns[0].geometry().center())
+           is icon_btns[0],
+           repr(basics.childAt(icon_btns[0].geometry().center())))
+        was_checked = icon_btns[0].isChecked()
+        mask1 = _click_and_wait(icon_btns[0], mask0 & ~2)
         ck("an icon toggle flips its PopupIcons bit",
-           mask1 == (mask0 & ~2), "%s -> %s" % (mask0, mask1))
+           mask1 == (mask0 & ~2),
+           "%s -> %s (checked %s->%s, enabled=%s, visible=%s)"
+           % (mask0, mask1, was_checked, icon_btns[0].isChecked(),
+              icon_btns[0].isEnabled(), icon_btns[0].isVisible()))
         ck("the on-state is a :checked style, not a build snapshot",
            ":checked" in (icon_btns[0].styleSheet() or ""),
            (icon_btns[0].styleSheet() or "")[:80])
@@ -300,8 +336,7 @@ try:
                  and abs(w.y() - icon_btns[0].y()) < 2]
         ck("the cell artwork paints under its toggle button",
            len(under) == 1, str(len(under)))
-        icon_btns[0].click()          # restore the default mask
-        app.qapp.processEvents()
+        _click_and_wait(icon_btns[0], mask0)   # restore the mask
 
     # Basics "Interface language" combo must list the shipped packs;
     # regression: _locale_names derived <root>/assets/locales -- missing

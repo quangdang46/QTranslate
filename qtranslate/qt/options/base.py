@@ -751,8 +751,13 @@ def cfg_set(section: str, key: str, value) -> None:
         cfg = _C.load() or {}
         cfg.setdefault(section, {})[key] = value
         _C.save(cfg)
-    except Exception:
-        pass
+    except Exception as exc:               # noqa: BLE001
+        # Never raise into a Qt slot, but never lose a setting
+        # silently either: a swallowed save failure is
+        # indistinguishable from "the control does nothing".
+        print("cfg_set %s.%s failed: %s: %s"
+              % (section, key, type(exc).__name__, exc),
+              file=sys.stderr)
 
 
 def cfg_section(section: str) -> dict:

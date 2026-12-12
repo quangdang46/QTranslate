@@ -7,6 +7,8 @@ HotKeyPopupWindow=593 (0x251: vk=0x51 'Q', mod=2).
 """
 import json
 import os
+import threading
+import time
 
 from qtranslate.platforms import app_data_dir
 
@@ -718,11 +720,35 @@ def save(cfg: dict, path: str | None = None) -> None:
     # Write-then-rename: a crash mid-write must not leave a truncated
     # Options.json (which load() would quarantine as .corrupt, losing
     # every setting). os.replace is atomic on the same filesystem.
-    tmp = path + ".tmp"
+    # The tmp name is per-process/per-thread: settings are written
+    # through from ~38 places, some off the UI thread, and two savers
+    # sharing one ".tmp" truncate each other's file mid-write.
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
         f.write("\n")
-    os.replace(tmp, path)
+    # On Windows os.replace raises PermissionError (sharing violation)
+    # while another process holds the destination -- antivirus and the
+    # search indexer routinely open a just-written Options.json for a
+    # few hundred ms. Every write-through caller sits inside a try
+    # that swallows the error, so one transient lock silently lost
+    # the setting the user just changed (the Appearance icon toggle
+    # on Windows CI: click landed, mask stayed 30). Retry briefly;
+    # a lock that outlasts the backoff is a real error and raises.
+    delay = 0.01
+    for attempt in range(8):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 7:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(delay)
+            delay *= 2
 
 
 def services_order(cfg: dict | None = None) -> list:
